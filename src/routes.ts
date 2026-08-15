@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { catalogueRouter } from '@modules/catalogue/catalogue.routes';
 import { healthRouter } from '@modules/health/health.routes';
 
 /**
@@ -11,3 +12,4 @@ import { healthRouter } from '@modules/health/health.routes';
 export const apiRouter: Router = Router();
 
 apiRouter.use(healthRouter);
+apiRouter.use(catalogueRouter);
