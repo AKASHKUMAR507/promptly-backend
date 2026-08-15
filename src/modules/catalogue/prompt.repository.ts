@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { OUTPUT_TO_DB, type Listing } from '@domain/catalogue';
 import { prisma } from '@platform/db/prisma';
 import type { ListPromptsQuery } from './catalogue.schemas';
-import { LISTING_SELECT, toListing, type PromptListingRow } from './listing.mapper';
+import { LISTING_SELECT, toListing } from './listing.mapper';
 
 export interface PageMeta {
   page: number;
@@ -98,7 +98,7 @@ export async function findMany(params: ListPromptsQuery): Promise<Page<Listing>>
     prisma.prompt.count({ where }),
   ]);
 
-  return { items: rows.map((row) => toListing(row as PromptListingRow)), page: pageMeta(params, totalItems) };
+  return { items: rows.map((row) => toListing(row)), page: pageMeta(params, totalItems) };
 }
 
 /**
@@ -175,7 +175,7 @@ async function searchMany(params: ListPromptsQuery, skip: number): Promise<Page<
   const rows = await prisma.prompt.findMany({ where: { id: { in: ids } }, select: LISTING_SELECT });
 
   // Restore the rank order the database produced; `IN` does not preserve it.
-  const byId = new Map(rows.map((row) => [row.id, toListing(row as PromptListingRow)]));
+  const byId = new Map(rows.map((row) => [row.id, toListing(row)]));
   const items = ids.flatMap((id) => {
     const listing = byId.get(id);
     return listing === undefined ? [] : [listing];
@@ -189,7 +189,7 @@ export async function findById(id: string): Promise<Listing | null> {
     where: { id, status: 'PUBLISHED' },
     select: LISTING_SELECT,
   });
-  return row === null ? null : toListing(row as PromptListingRow);
+  return row === null ? null : toListing(row);
 }
 
 export async function findRelated(id: string, categoryName: string, limit = 6): Promise<Listing[]> {
@@ -199,7 +199,7 @@ export async function findRelated(id: string, categoryName: string, limit = 6): 
     orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }],
     take: limit,
   });
-  return rows.map((row) => toListing(row as PromptListingRow));
+  return rows.map((row) => toListing(row));
 }
 
 export async function listCategories(): Promise<{ name: string; slug: string; count: number }[]> {

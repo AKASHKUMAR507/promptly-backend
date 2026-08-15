@@ -1,6 +1,11 @@
-import { ASPECT_TO_WIRE, OUTPUT_TO_WIRE, type Listing } from '@domain/catalogue';
+import {
+  ASPECT_TO_WIRE,
+  OUTPUT_TO_WIRE,
+  type DbAspect,
+  type DbOutputType,
+  type Listing,
+} from '@domain/catalogue';
 import type { Currency } from '@domain/money';
-import type { DbAspect, DbOutputType } from '@domain/catalogue';
 
 /**
  * The projection boundary — the single place a Prompt becomes public.
