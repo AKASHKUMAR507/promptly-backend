@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.pem
+*.log
+.DS_Store
+.vscode/
+.idea/
+*.tsbuildinfo
+prisma/dev.db*
