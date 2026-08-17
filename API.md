@@ -801,6 +801,26 @@ the file on disk.
 |---|---|
 | `GET /health` | `{ "status": "ok", "version": "1.4.0", "uptime": 84213 }` |
 | `GET /health/ready` | `{ "status": "ready", "checks": { "database": "ok", "redis": "ok" } }` — `503` if either fails |
+| `GET /health/features` | Which optional capabilities are live — see below |
+
+```json
+{
+  "gateways": ["stripe"],
+  "googleSignIn": true,
+  "receiptArchive": false,
+  "email": false,
+  "sms": false
+}
+```
+
+Provider credentials, the Google client id, the receipts bucket and the
+notification keys are optional configuration, and a gateway's keys become
+mandatory only by naming that gateway in `ENABLED_GATEWAYS`. This endpoint
+answers the question that otherwise has none short of attempting a payment:
+*I put a key in `.env` and restarted — did it take?*
+
+Every value is a boolean or a gateway id. No secret, no key prefix, and nothing
+that is not already inferable from the payment methods the checkout offers.
 
 ---
 

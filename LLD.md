@@ -154,6 +154,30 @@ only if a machine checks it.
 
 ## 2. Configuration
 
+**Optional by default, mandatory by consequence.** Provider credentials, the
+Google client id, the S3 bucket and the notification keys are all optional in
+the schema. What makes a provider's keys mandatory is naming that provider in
+`ENABLED_GATEWAYS`: a `superRefine` then requires each of its variables and
+names the missing one in the boot error.
+
+The reason is that requiring all twelve provider variables unconditionally means
+a developer holding only Stripe credentials cannot boot the service at all,
+which pushes everyone towards pasting placeholder values — and **a placeholder
+that parses is more dangerous than a variable that is absent**, because it fails
+at the provider call rather than at boot. The rule this encodes: a gateway you
+have enabled must be fully configured; a gateway you have not enabled needs
+nothing. Adopting a new provider is its keys in `.env`, its id in
+`ENABLED_GATEWAYS`, and a restart.
+
+The optional capabilities are surfaced as booleans by `GET /health/features`, so
+"did the key I just added take effect" has an answer that is not "attempt a
+payment".
+
+`COOKIE_DOMAIN` is optional for a different reason: a cookie with no `Domain`
+attribute is scoped to the exact host that set it, which is both the narrower
+and the correct default. Set it only when the API and the app are on different
+subdomains of one registrable domain.
+
 ```ts
 // src/config/env.ts — parsed once at import; a bad value stops the process at boot,
 // never at checkout. Mirrors the frontend's env.ts intent exactly.
@@ -314,17 +338,26 @@ model Session {
   @@map("sessions")
 }
 
+/// `identifier`, not `phone`: this table backs phone verification, where it
+/// holds an E.164 number, and password reset, where it holds whichever of email
+/// or phone the buyer used. One table because the expiry, attempt-counting and
+/// single-use consumption rules are identical — and a second copy of those
+/// rules is the copy that would drift.
+///
+/// `codeHash` is unique because a reset token arrives on its own, with no
+/// identifier alongside it: the link carries everything, so the lookup has to be
+/// by hash.
 model OtpChallenge {
   id         String   @id @default(uuid()) @db.Uuid
-  phone      String
-  codeHash   String
+  identifier String
+  codeHash   String   @unique
   purpose    OtpPurpose
   attempts   Int      @default(0)
   consumedAt DateTime?
   expiresAt  DateTime
   createdAt  DateTime @default(now())
 
-  @@index([phone, purpose, expiresAt])
+  @@index([identifier, purpose, expiresAt])
   @@map("otp_challenges")
 }
 
@@ -650,20 +683,36 @@ model AuditLog {
 Prisma cannot express these; they go in a hand-written migration and they are
 where several business rules actually live.
 
+> **Correction, applied in code.** This section originally specified a stored
+> generated `search_vector` column. It is an **expression index** instead,
+> because Prisma can neither represent a generated column nor ignore one: every
+> `prisma migrate dev` offered to drop the generation expression, and declaring
+> the column as `Unsupported("tsvector")` made it worse. The expression index
+> produces the same query plan and leaves the table shape untouched, so
+> `migrate dev` now reports "Already in sync".
+>
+> The partition that settles this class of problem for good: **anything Prisma
+> can represent lives in `schema.prisma`** — which is where the trigram index
+> below now is — and only genuinely non-representable objects live in the
+> hand-written migration.
+>
+> The expression appears twice: here, and as `SEARCH_VECTOR_SQL` in
+> `prompt.repository.ts`. The two must match exactly, or the planner ignores the
+> index and every search becomes a sequential scan of the catalogue.
+
 ```sql
--- Search vector: title A, creator/category B, preview C, promptText D.
+-- Search: title A, model B, preview C, promptText D.
 -- promptText is indexed so a buyer can find a prompt by what it says (SRS FR-1.11)
 -- while FR-1.12 forbids ever returning a snippet of it.
-ALTER TABLE prompts ADD COLUMN search_vector tsvector
-  GENERATED ALWAYS AS (
-      setweight(to_tsvector('english', coalesce(title, '')),        'A')
-   || setweight(to_tsvector('english', coalesce(model, '')),        'B')
-   || setweight(to_tsvector('english', coalesce(preview_text, '')), 'C')
-   || setweight(to_tsvector('english', coalesce(prompt_text, '')),  'D')
-  ) STORED;
-
-CREATE INDEX prompts_search_idx ON prompts USING GIN (search_vector);
-CREATE INDEX prompts_title_trgm_idx ON prompts USING GIN (title gin_trgm_ops);
+CREATE INDEX prompts_search_idx ON prompts USING GIN ((
+     setweight(to_tsvector('english', coalesce(title, '')),        'A')
+  || setweight(to_tsvector('english', coalesce(model, '')),        'B')
+  || setweight(to_tsvector('english', coalesce(preview_text, '')), 'C')
+  || setweight(to_tsvector('english', coalesce(prompt_text, '')),  'D')
+));
+-- The trigram index on title lives in schema.prisma, not here — Prisma can
+-- represent it, and anything Prisma can represent but does not know about is
+-- reported as drift on every migration.
 
 -- Money is never negative.
 ALTER TABLE prompts     ADD CONSTRAINT prompts_price_nonneg     CHECK (price_minor >= 0);
@@ -1068,6 +1117,16 @@ export async function createCheckoutSession(userId: string): Promise<CheckoutSes
 
 ### 4.5 Payment state machine
 
+> **One vocabulary above the repository.** The status names in this section and
+> the next four are written in UPPER_SNAKE because that is Prisma's enum
+> convention, but everything in `src/modules/payments/` above
+> `payment.repository.ts` speaks the canonical lower_snake vocabulary from
+> `@domain/payment` — the same words the frontend uses, and the same words that
+> go on the wire. `payment.repository.ts` translates at the Prisma boundary and
+> is the only file that holds both.
+>
+> The transition table itself is unchanged; only the casing differs.
+
 ```ts
 // modules/payments/payment-machine.ts
 //
@@ -1244,7 +1303,13 @@ router.post('/webhooks/:gateway',
 // one transaction: there is no instant in which money has moved and the buyer
 // owns nothing (SRS FR-6.7, FR-7.2).
 
-export async function settlePayment(paymentId: string, evidence: ProviderEvidence): Promise<void> {
+// Returns whether THIS call settled the payment. The caller needs to know:
+// `false` covers both "already settled" and "refused over an amount mismatch",
+// and a webhook route that assumed success stamps PROCESSED over the MISMATCHED
+// verdict recorded a moment earlier — erasing the one signal an operator has
+// that a provider disagreed with us about money. (Found by the integration
+// suite; the original signature was `Promise<void>`.)
+export async function settlePayment(paymentId: string, evidence: ProviderEvidence): Promise<boolean> {
   await withTransaction(async (tx) => {
     // Row lock: a webhook and the reconciliation job may arrive together.
     const [payment] = await tx.$queryRaw<PaymentRow[]>`
@@ -1318,9 +1383,12 @@ export async function settlePayment(paymentId: string, evidence: ProviderEvidenc
     });
   });
 
-  // Strictly after commit. A slow PDF or a bounced email must never roll back a payment.
-  await queue.add('receipt.pdf',   { paymentId });
-  await queue.add('receipt.email', { paymentId });
+  // Strictly after commit. A slow PDF or a bounced email must never roll back a
+  // payment, so each step is caught and alerted rather than thrown: see
+  // `post-settlement.ts`. Phase 1 runs them in-process; the BullMQ queue is the
+  // drop-in replacement once volume warrants a worker.
+  if (settled) await runPostSettlement(paymentId);
+  return settled;
 }
 ```
 

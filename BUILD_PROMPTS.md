@@ -212,9 +212,26 @@ Two test suites, before any payment or auth code exists.
 Also add a test asserting that no log line emitted while serving any catalogue
 request contains a fragment of a promptText.
 
-GATE: both suites pass. Then deliberately add promptText to LISTING_SELECT and
-confirm the sweep fails. Revert. If it did not fail, the sweep is not wired to the
-route table correctly and everything after this point is unguarded.
+GATE: both suites pass. Then deliberately make toListing() spread its row —
+`return { ...row, ... }` — and confirm the sweep fails on GET /prompts,
+GET /prompts/:id and GET /library. Revert. If it did not fail, the sweep is not
+wired to the route table correctly and everything after this point is unguarded.
+
+[Gate corrected during Prompt 5. It originally read "add promptText to
+LISTING_SELECT and confirm the sweep fails" — which does NOT fail, because
+toListing constructs its result field by field and drops the extra column. That
+is a stronger posture than the gate assumed, two independent defences rather
+than one, but the original gate would have passed while proving nothing. The
+select half is covered separately by tests/security/projection-boundary.test.ts;
+see PROJECT_GUIDE.md §9.3.]
+
+[Contract tests, adjusted. PromptSchema and PromptListSchema are not exported
+from the frontend's prompts-api.ts, and that file imports @core/http, so
+importing it into a backend test would drag in the frontend's axios instance and
+its own env validation. The contract tests instead import the four provider
+schemas under payments-web/src/payments/gateways/*/schemas.ts, which are
+exported and depend on nothing but zod, through a @frontend/* vitest alias. The
+listing shape is covered by the security sweep and by our own ListingSchema.]
 ```
 
 ---

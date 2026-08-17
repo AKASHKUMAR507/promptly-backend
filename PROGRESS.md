@@ -1,17 +1,31 @@
 # Progress
 
 **Project:** Promptly Backend — API for the AI PROMPTS marketplace
-**Last updated:** 2026-08-15 17:40 IST
-**Build order:** [BUILD_PROMPTS.md](./BUILD_PROMPTS.md) · **Phase 4 of 16 complete**
+**Last updated:** 2026-08-17 23:55 IST
+**Build order:** [BUILD_PROMPTS.md](./BUILD_PROMPTS.md) · **Phase 13 of 16 complete**
 
 ---
 
 ## 1. What has been done
 
-### Documentation — complete
+### The headline
 
-Nine documents at the top level of this folder. They are the specification the
-code is being built against, not notes written afterwards.
+**The entire purchase path is built, and it is wired for keys you do not have
+yet.** A buyer can browse as a guest, fill a cart without an account, hit the
+login wall at checkout, create an account, have their guest cart follow them in,
+get an order priced by the server, pay, be settled by a webhook, and own the
+prompt permanently with a receipt to show for it.
+
+The only thing standing between that and real money is a Stripe key. When you
+paste one into `.env` and restart, that flow runs against Stripe — no code
+changes, no flags, no branches. Everything below is built to make that sentence
+true.
+
+### Documentation — complete, and now corrected
+
+Nine documents at the top level. Three were corrected this session where the
+code found them wrong; each correction is marked in place rather than quietly
+rewritten.
 
 | Document | Covers |
 |---|---|
@@ -25,50 +39,82 @@ code is being built against, not notes written afterwards.
 | [PROJECT_STARTUP.md](./PROJECT_STARTUP.md) | Empty folder → settled payment, with gates |
 | [BUILD_PROMPTS.md](./BUILD_PROMPTS.md) | 16 sequenced build prompts |
 
-### Code — phases 0 to 4 of 16
+### Code — phases 0 to 13 of 16
 
-Three commits. `npm run typecheck` and `npm run lint` are both clean.
+`typecheck`, `lint`, `build` and **41 tests** are all green.
 
 | Phase | What was built | Verified by |
 |---|---|---|
-| **0 · Scaffold** | TypeScript strict, ESLint enforcing the layer rules as real build failures, Docker Compose, multi-stage Dockerfile with `tini` so `SIGTERM` reaches Node | typecheck + lint clean; containers healthy |
-| **1 · Schema** | 17 models, plus a hand-written migration carrying the constraints that enforce business rules **in the database** | a negative price is rejected by Postgres; `payments_one_live_per_order`, unique `(userId, promptId)` and unique `paymentId` all present; `next_receipt_number()` returns `AIP-2026-0001` |
-| **2 · Seed** | The frontend's own 20-row catalogue, 10 categories, 5 creators, prices in paise | no seeded preview equals its prompt; every preview truncated at a word boundary |
-| **3 · Platform** | Error taxonomy aligned to the frontend's `ErrorKind`, log redaction with `promptText` first on the list, request context, Prisma + Redis lifecycles, health and readiness | `/health` stays 200 while `/health/ready` returns 503 with Redis stopped |
-| **4 · Catalogue** | Public gallery, detail, full-text search, filters, pagination, ETag | see below |
+| **0 · Scaffold** | TypeScript strict, ESLint enforcing the layer rules as real build failures, Docker Compose, multi-stage Dockerfile | typecheck + lint clean; containers healthy |
+| **1 · Schema** | 17 models plus a hand-written migration carrying the constraints that enforce business rules **in the database** | a negative price is rejected by Postgres; `payments_one_live_per_order` present; `next_receipt_number()` returns `AIP-2026-0001` |
+| **2 · Seed** | The frontend's own 20-row catalogue, 10 categories, 5 creators, priced in paise | no seeded preview equals its prompt |
+| **3 · Platform** | Error taxonomy, log redaction, request context, Prisma + Redis lifecycles, health and readiness | `/health` stays 200 while `/health/ready` returns 503 with Redis stopped |
+| **4 · Catalogue** | Public gallery, detail, full-text search, filters, pagination, ETag | search finds a word that appears only deep inside a prompt body, and returns only the preview |
+| **5 · Security sweep** | The route-table walk, plus a second suite on the projection boundary | see below — this one is worth reading |
+| **6 · Identity** | Google **or** email/phone + password, argon2id, RS256 access tokens, refresh rotation with reuse detection, OTP, password reset | replaying a spent refresh token 401s **and kills the newest token too** |
+| **7 · Cart** | Guest carts on an httpOnly cookie, merged into the account on login | two prompts added as a guest survive signup, priced from the catalogue |
+| **8 · Checkout** | The login wall and server-side pricing | guest → 401; authenticated → a server-computed total; called twice → the same order |
+| **9 · Payments core + Stripe** | Gateway port, registry, state machine, idempotency, payment service | a client claiming ₹1 against a ₹1,098 order is charged ₹1,098 and the lie is logged |
+| **10 · Webhooks + settlement** | Raw-body signature verification, event dedupe, the one settlement transaction, the paywall | one webhook delivered twice → one settlement, one receipt |
+| **11 · Razorpay, Cashfree, PayPal** | Three more adapters, no change to the payment or settlement services | contract tests parse all four payloads with the frontend's own schemas |
+| **12 · Library, receipts, history** | Permanent ownership, receipt JSON and PDF, every payment attempt including the failures | the PDF's lines and total match the JSON exactly |
+| **13 · Reconciliation + hardening** | The 15-minute sweep, circuit breakers, timeouts, scheduled pruning | a missed webhook costs latency, not correctness |
 
-**The gate that matters most**, run against the live API:
+### The three tests worth knowing about
+
+**The paywall sweep.** It walks the Express route table at runtime — not a
+hand-written list — calls every registered endpoint as a buyer who owns a
+prompt, and asserts no response contains a distinctive fragment from deep inside
+that prompt's body. A route added in a later phase is covered the moment it is
+registered.
+
+We tried to break it, which is the only way to know a security test works.
+Making `toListing` spread its database row failed the sweep on three endpoints
+at once:
 
 ```
-items returned       : 20
-any item promptText  : false
-body has prompt_text : false
-
-search "reflecting" →  Glass pavilion reflecting a quiet lake  | preview has it? false
-                       Moss-covered forest ravine at dawn      | preview has it? false
+✗ GET /library     → 200
+✗ GET /prompts     → 200
+✗ GET /prompts/:id → 200
 ```
 
-Both prompts matched on a word that appears **only deep inside the prompt body**,
-and both responses carried only the truncated preview. Search sees everything;
-the wire carries the shop window. That is the product's entire premise working.
+**And a finding.** The gate in BUILD_PROMPTS said "add `promptText` to
+`LISTING_SELECT` and confirm the sweep fails". It does **not** fail — because
+`toListing` builds its result field by field rather than spreading. That is
+better than the gate assumed: two independent defences, not one. But the
+documented gate would have passed while proving nothing, so it is corrected, and
+a second suite now asserts the select half directly.
 
-### Three decisions that deviate from the documents
+**The purchase, end to end.** One test walks a guest from an empty cart to an
+owned prompt through the real application — real cart, real login wall, real
+server pricing, real state machine, real settlement transaction, real webhook
+route reading a real raw body. Only the Stripe SDK client is faked, and only at
+the very edge, so the adapter itself is still under test.
 
-1. **Postgres runs on host port 5433, not 5432.** This machine already has a
-   native PostgreSQL on 5432 which was silently winning the connection and
-   failing authentication. The container was moved rather than touching the
-   existing install.
-2. **Search is an expression index, not a stored generated column.** The
-   generated column the LLD specified is one Prisma can neither represent nor
-   ignore, so every `prisma migrate dev` offered to drop the generation
-   expression. The expression index gives the same query plan and leaves the
-   table shape untouched — `migrate dev` now reports "Already in sync".
-3. **Columns carry `@map` to snake_case.** PROJECT_GUIDE §7.2 specifies
-   snake_case and the migration SQL assumed it, but Prisma defaults to camelCase
-   columns.
+### Six decisions that deviate from the documents
 
-> LLD.md still describes the generated column and does not mention the port.
-> Both need correcting — a stale document is a bug by this project's own rule.
+1. **Provider keys are required only for gateways you enable.** `.env` no longer
+   demands twelve provider variables to boot. Naming a gateway in
+   `ENABLED_GATEWAYS` is what makes its credentials mandatory; the process
+   refuses to start and names the missing variable. This is the change that
+   makes "add a key, restart, it works" literally true — and it removes the
+   pressure to paste placeholder values, which are more dangerous than absent
+   ones because they fail at the provider call instead of at boot.
+2. **`COOKIE_DOMAIN` is now optional and unset by default.** Setting it to
+   `localhost` broke the guest cart in testing: a client on `127.0.0.1` discards
+   a cookie scoped to a host it is not on, and the session silently vanishes.
+   Omitting the attribute scopes the cookie to the host that set it, which is
+   both narrower and correct. Set it only for cross-subdomain deployments.
+3. **`settlePayment` returns whether it settled.** It used to return nothing —
+   and the webhook route then stamped `PROCESSED` over the `MISMATCHED` verdict
+   settlement had just recorded, erasing the only signal that a provider
+   disagreed with us about money. Caught by the integration suite.
+4. **Postgres runs on host port 5433.** This machine has a native PostgreSQL on
+   5432 that was silently winning the connection.
+5. **Search is an expression index, not a stored generated column.** Prisma can
+   neither represent a generated column nor ignore one. LLD.md is now corrected.
+6. **`otp_challenges.phone` became `identifier`.** The same table backs phone
+   verification and password reset, and a reset subject may be an email address.
 
 ---
 
@@ -79,113 +125,197 @@ the wire carries the shop window. That is the product's entire premise working.
 ```bash
 cd /d/claude/promptly-backend
 
-# infrastructure
-docker compose -f docker/docker-compose.yml up -d
-
-# the API
-npm run dev
+docker compose -f docker/docker-compose.yml up -d   # postgres, redis, mailhog
+npm run dev                                          # the API
 ```
 
 The API listens on **http://localhost:8080**, base path **`/api/v1`**.
 
+### Is my key working?
+
+```bash
+curl http://localhost:8080/api/v1/health/features
+```
+
+```json
+{"gateways":["stripe"],"googleSignIn":true,"receiptArchive":false,"email":false,"sms":false}
+```
+
+That is the fastest way to tell whether something you put in `.env` took effect.
+Booleans only — no secrets, no key prefixes.
+
 ### Endpoints live right now
+
+**Public — no account needed**
 
 | What | Try it |
 |---|---|
-| Liveness | `curl http://localhost:8080/api/v1/health` |
-| Readiness | `curl http://localhost:8080/api/v1/health/ready` |
-| Gallery | `curl "http://localhost:8080/api/v1/prompts?pageSize=5"` |
-| Filter | `curl "http://localhost:8080/api/v1/prompts?category=Nature"` |
-| Search | `curl "http://localhost:8080/api/v1/prompts?query=fog"` |
-| Sort | `curl "http://localhost:8080/api/v1/prompts?sort=price_asc"` |
-| Detail | `curl http://localhost:8080/api/v1/prompts/<id>` |
-| Categories | `curl http://localhost:8080/api/v1/categories` |
-| Creators | `curl http://localhost:8080/api/v1/creators` |
+| Liveness | `curl localhost:8080/api/v1/health` |
+| Readiness | `curl localhost:8080/api/v1/health/ready` |
+| Capabilities | `curl localhost:8080/api/v1/health/features` |
+| Gallery | `curl "localhost:8080/api/v1/prompts?pageSize=5"` |
+| Filter | `curl "localhost:8080/api/v1/prompts?category=Nature"` |
+| Search | `curl "localhost:8080/api/v1/prompts?query=fog"` |
+| Detail | `curl localhost:8080/api/v1/prompts/<id>` |
+| Categories / creators | `curl localhost:8080/api/v1/categories` |
 
-Not built yet: cart, auth, checkout, payments, library, receipts.
+**Cart — works for guests, no account needed**
+
+`GET /cart` · `POST /cart/items` · `DELETE /cart/items/:promptId` · `DELETE /cart`
+
+**Account**
+
+`POST /auth/signup` · `/auth/login` · `/auth/google` · `/auth/refresh` ·
+`/auth/logout` · `GET /auth/session` · `/auth/otp/request` · `/auth/otp/verify` ·
+`/auth/password/forgot` · `/auth/password/reset`
+
+**Purchase — needs an account**
+
+`POST /checkout/session` · `GET /orders` · `GET /orders/:id` ·
+`GET /payments/history`
+
+**Payments — needs an account and a provider key**
+
+| Gateway | Endpoints |
+|---|---|
+| Stripe | `POST/GET /payments/stripe/intents[/:id]`, `POST …/:id/confirm` |
+| Razorpay | `POST/GET /payments/razorpay/orders[/:id]`, `POST …/:id/verify` |
+| PayPal | `POST/GET /payments/paypal/orders[/:id]`, `POST …/:id/capture` |
+| Cashfree | `POST/GET /payments/cashfree/orders[/:id]`, `POST …/:id/verify` |
+| Webhooks | `POST /webhooks/:gateway` — providers only, signature is the credential |
+
+**Ownership — needs an account**
+
+`GET /library` · `GET /prompts/:id/full` (the paywall) · `GET /receipts` ·
+`GET /receipts/:number` · `GET /receipts/:number/pdf`
+
+### Try the whole purchase yourself
+
+```bash
+# 1. Create an account (the cookie jar carries the session)
+curl -c jar.txt -X POST localhost:8080/api/v1/auth/signup \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"You","email":"you@example.com","password":"correct horse battery staple"}'
+# → copy the accessToken out of the response
+
+# 2. Add a prompt to the cart (take an id from GET /prompts)
+curl -b jar.txt -X POST localhost:8080/api/v1/cart/items \
+  -H 'Content-Type: application/json' -d '{"promptId":"<id>"}'
+
+# 3. Get a server-priced order. Note: no body. That is the point.
+curl -b jar.txt -X POST localhost:8080/api/v1/checkout/session \
+  -H "Authorization: Bearer <accessToken>"
+```
+
+Step 4 is the payment, and that is where a Stripe key is needed.
 
 ### The data
 
 | Thing | Where | Access |
 |---|---|---|
-| PostgreSQL 16 | `localhost:5433` (Docker container `promptly-postgres`) | user `promptly`, password `promptly`, database `promptly` |
+| PostgreSQL 16 | `localhost:5433` (container `promptly-postgres`) | user / password / database all `promptly` |
+| Test database | same instance, database `promptly_test` | recreated by the suite; safe to drop |
 | Redis 7 | `localhost:6379` (container `promptly-redis`) | no auth locally |
-| MailHog | web UI at **http://localhost:8025** | every outgoing email lands here instead of a real inbox |
+| MailHog | **http://localhost:8025** | every outgoing email lands here |
 | Browse the data | `npm run db:studio` → **http://localhost:5555** | Prisma Studio, all tables |
 | SQL directly | `docker exec -it promptly-postgres psql -U promptly -d promptly` | |
 
-Catalogue contents: **20 published prompts**, 10 categories, 5 creators, priced
-in paise (`54900` = ₹549.00).
+Catalogue: **20 published prompts**, 10 categories, 5 creators, priced in paise
+(`54900` = ₹549.00).
 
 ### Useful commands
 
 ```bash
 npm run dev            # dev server, watch mode
+npm test               # 41 tests: unit, contract, integration, security
 npm run typecheck      # tsc --noEmit
 npm run lint           # eslint, zero warnings tolerated
-npm test               # vitest (suites arrive in phase 5)
+npm run build          # production build
 npm run db:studio      # browse the database
 npm run db:seed        # re-seed the catalogue
-npm run db:migrate     # apply a new migration
 ```
 
 ### The frontend
 
-Not yet connected. It still runs against its MSW mocks. Connecting it needs the
-four coordinated changes in [API.md §12](./API.md#12-coordinated-frontend-changes),
-which land in build phase 14.
+Still running against its MSW mocks. Connecting it is build phase 14 — the four
+coordinated changes in [API.md §12](./API.md#12-coordinated-frontend-changes).
+The backend was shaped to fit the frontend's existing adapters deliberately, so
+those four changes are all that is needed.
 
 ---
 
 ## 3. What is needed from you (developer)
 
-**Nothing is blocked today.** Phases 0–4 run entirely on local Docker with no
-external account. The items below are needed before the phase in the right-hand
-column can be completed.
+**Nothing is blocked today.** Every phase above runs on local Docker with no
+external account. What the keys below unlock is *real money moving*, which is
+the one thing that cannot be simulated.
 
-### Needed soon
+### Needed to take a real payment
 
-| # | What | Where to get it | Needed by |
+| # | What | Where to get it | Unlocks |
 |---|---|---|---|
-| 1 | **Google OAuth Client ID** — web application type, with `http://localhost:5173` and `http://localhost:8080` as authorised origins | [Google Cloud Console](https://console.cloud.google.com/apis/credentials) → Credentials → Create OAuth client ID | **Phase 6** (identity) |
-| 2 | **Stripe test keys** — secret key (`sk_test_…`) and publishable key (`pk_test_…`) | [Stripe Dashboard](https://dashboard.stripe.com/test/apikeys) → Developers → API keys | **Phase 9** (first payment) |
-| 3 | **Stripe webhook signing secret** (`whsec_…`) | Install the Stripe CLI, run `stripe listen --forward-to localhost:8080/api/v1/webhooks/stripe` — it prints the secret | **Phase 10** (settlement) |
+| 1 | **Stripe test secret key** (`sk_test_…`) | [Stripe Dashboard](https://dashboard.stripe.com/test/apikeys) → Developers → API keys | The whole purchase path against a real provider |
+| 2 | **Stripe webhook signing secret** (`whsec_…`) | Install the Stripe CLI, run `stripe listen --forward-to localhost:8080/api/v1/webhooks/stripe` — it prints the secret | Real settlement, real entitlements, real receipts |
 
-Stripe first, deliberately: it is the one gateway that settles without a hosted
-window, so it exercises the entire payment path with no manual browser step.
+Paste both into `.env`, keep `ENABLED_GATEWAYS=stripe`, restart. That is the
+entire integration. Stripe first is deliberate: it is the one gateway that
+settles without a hosted window, so it exercises the whole path with no manual
+browser step.
 
-### Needed later
+### Needed to widen payment options
 
-| # | What | Where to get it | Needed by |
+| # | What | Where to get it | Note |
 |---|---|---|---|
-| 4 | **Razorpay test keys** — Key ID (`rzp_test_…`), Key Secret, webhook secret | [Razorpay Dashboard](https://dashboard.razorpay.com/app/keys) → Settings → API Keys | **Phase 11** |
-| 5 | **Cashfree sandbox** — App ID, Secret Key | [Cashfree Merchant Dashboard](https://merchant.cashfree.com/) → Developers → API Keys | **Phase 11** |
-| 6 | **PayPal sandbox** — Client ID, Secret, Webhook ID | [PayPal Developer](https://developer.paypal.com/dashboard/applications/sandbox) | **Phase 11** |
-| 7 | **Transactional email provider** — API key and a verified sender address | Resend, SendGrid or AWS SES | **Phase 12** (receipt emails) |
-| 8 | **SMS provider for OTP** — API key. In India this also needs **DLT registration** for transactional SMS, which takes days, so start it early | Twilio, MSG91 or AWS SNS | **Phase 6** (phone signup) |
+| 3 | **Razorpay test keys** — Key ID, Key Secret, webhook secret | [Razorpay Dashboard](https://dashboard.razorpay.com/app/keys) | Adds UPI, net banking and wallets — the methods most Indian buyers expect |
+| 4 | **Cashfree sandbox** — App ID, Secret Key | [Cashfree Dashboard](https://merchant.cashfree.com/) | A second Indian route |
+| 5 | **PayPal sandbox** — Client ID, Secret, Webhook ID | [PayPal Developer](https://developer.paypal.com/dashboard/applications/sandbox) | PayPal does not settle INR, so it stays invisible until the catalogue prices in another currency. Built and tested regardless |
+
+For each: add the keys and add the id to `ENABLED_GATEWAYS`. The checkout picker
+updates itself — `availableMethods` is computed from what each enabled gateway
+can actually do in the order's currency.
+
+### Needed for the account features
+
+| # | What | Where to get it | Without it |
+|---|---|---|---|
+| 6 | **Google OAuth Client ID** — web type, `http://localhost:5173` and `http://localhost:8080` as authorised origins | [Google Cloud Console](https://console.cloud.google.com/apis/credentials) | `POST /auth/google` returns 503. Email/password signup is unaffected |
+| 7 | **SMS provider API key** | Twilio, MSG91 or AWS SNS | OTP codes are logged instead of sent. **In India this also needs DLT registration for transactional SMS, which takes days — start that now even though nothing is waiting on it** |
+| 8 | **Email provider API key** + verified sender | Resend, SendGrid or AWS SES | Receipt emails are logged instead of sent. The receipt is still in-app and still downloadable |
 
 ### Needed only for deployment
 
 | # | What | Needed by |
 |---|---|---|
-| 9 | **AWS account** + an IAM role for GitHub Actions OIDC | **Phase 15** |
-| 10 | **Neon account** — a project with `main` and `staging` branches | **Phase 15** |
-| 11 | **Domain name** for the API, and an ACM certificate | **Phase 15** |
-| 12 | **Live provider keys** — only after the sandbox flow is proven end to end | production launch |
+| 9 | **AWS account** + an IAM role for GitHub Actions OIDC | Phase 15 |
+| 10 | **Neon account** — a project with `main` and `staging` branches | Phase 15 |
+| 11 | **Domain name** for the API, and an ACM certificate | Phase 15 |
+| 12 | **S3 bucket** for receipt archiving | Optional even in production — receipts are rendered from the database on demand. The bucket buys seven-year retention, not correctness |
+| 13 | **Live provider keys** | Only after the sandbox flow is proven end to end |
 
 ### How to hand them over
 
-Put them in `.env` (already git-ignored) — do not paste secrets into chat:
+Put them in `.env`, which is git-ignored. **Do not paste secrets into chat.**
 
 ```bash
-GOOGLE_CLIENT_ID=xxxxxxxx.apps.googleusercontent.com
 STRIPE_SECRET_KEY=sk_test_xxx
 STRIPE_WEBHOOK_SECRET=whsec_xxx
+ENABLED_GATEWAYS=stripe
 ```
 
-`.env.example` lists every variable. `src/config/env.ts` validates all of them
-at boot and throws with the exact field path if one is missing or malformed — so
-a bad key stops the process at startup, never at checkout.
+`.env.example` documents every variable, what happens when it is absent, and
+where to get it. `src/config/env.ts` validates all of them at boot and throws
+with the exact field path if one is missing or malformed — so a bad key stops
+the process at startup, never at checkout.
+
+---
+
+## 4. What is left
+
+| Phase | What | Blocked on |
+|---|---|---|
+| **14** | Connect the frontend — the four changes in API.md §12 | Nothing |
+| **15** | CI/CD, Terraform, AWS | AWS and Neon accounts |
+| — | OpenTelemetry tracing, Sentry, i18n, saved payment methods | Not started, not scheduled |
 
 ---
 
@@ -193,5 +323,6 @@ a bad key stops the process at startup, never at checkout.
 
 | Date | Phases | Summary |
 |---|---|---|
-| 2026-08-15 17:40 IST | 0–4 | Scaffold, schema with rule-carrying constraints, catalogue seeded from the frontend fixture, platform layer, public gallery with search and filters. All gates passed; 3 commits; typecheck and lint clean. |
+| 2026-08-17 23:55 IST | 5–13 | The complete purchase path: security sweep, identity with refresh-token reuse detection, guest cart with merge-on-login, the login wall and server-side pricing, the payment core and all four gateway adapters, webhooks and the one settlement transaction, the paywall, library, receipts with server-rendered PDFs, payment history, and reconciliation. Provider keys became conditional on `ENABLED_GATEWAYS`, so adding a key and restarting is the entire integration. Two real bugs found and fixed by the tests (a `MISMATCHED` verdict being overwritten, a cookie domain that discarded sessions). 41 tests; typecheck, lint and build clean. Three documents corrected where the code proved them wrong. |
+| 2026-08-15 17:40 IST | 0–4 | Scaffold, schema with rule-carrying constraints, catalogue seeded from the frontend fixture, platform layer, public gallery with search and filters. |
 | 2026-08-15 13:51 IST | — | Nine specification documents written and reviewed. |

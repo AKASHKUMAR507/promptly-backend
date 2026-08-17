@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import { features } from '@config/env';
 import { asyncHandler } from '@platform/http/async-handler';
 import { databaseHealthy } from '@platform/db/prisma';
 import { redisHealthy } from '@platform/cache/redis';
+import { gatewayRegistry } from '@modules/payments/gateways/gateway.registry';
 
 export const healthRouter: Router = Router();
 
@@ -33,3 +35,21 @@ healthRouter.get(
     });
   }),
 );
+
+/**
+ * Which optional capabilities this deployment actually has.
+ *
+ * The question this answers is "I put a key in `.env` and restarted — did it
+ * take?", which otherwise has no answer short of attempting a payment. Every
+ * value is a boolean or a gateway id; no secret, no key prefix, and nothing
+ * that is not already inferable from which payment methods the checkout offers.
+ */
+healthRouter.get('/health/features', (_req, res) => {
+  res.json({
+    gateways: gatewayRegistry.ids(),
+    googleSignIn: features.googleSignIn,
+    receiptArchive: features.receiptArchive,
+    email: features.email,
+    sms: features.sms,
+  });
+});

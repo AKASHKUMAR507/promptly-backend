@@ -5,7 +5,10 @@
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
     "outDir": "dist",
-    "rootDir": ".",
+    // No `rootDir` here. This config is `--noEmit` only — `tsconfig.build.json`
+    // sets `rootDir: "src"` for the build — and a rootDir would reject the
+    // contract tests' `@frontend/*` imports, which resolve outside this
+    // repository on purpose.
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
@@ -22,7 +25,9 @@
       "@config/*": ["src/config/*"],
       "@platform/*": ["src/platform/*"],
       "@modules/*": ["src/modules/*"],
-      "@domain/*": ["src/domain/*"]
+      "@domain/*": ["src/domain/*"],
+
+      "@frontend/*": ["../payments-web/src/*"]
     }
   },
   "include": ["src/**/*", "tests/**/*", "prisma/**/*", "scripts/**/*", "vitest.config.ts"],

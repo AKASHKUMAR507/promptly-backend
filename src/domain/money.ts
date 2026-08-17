@@ -39,6 +39,22 @@ export function assertSameCurrency(a: Money, b: Money): void {
 }
 
 /**
+ * A human-readable amount: `₹1,299.00`.
+ *
+ * Mirrors the frontend's `formatMoney`, so the total on a receipt PDF rendered
+ * here reads exactly like the total the buyer saw at checkout. The only
+ * division happens inside `Intl.NumberFormat`, over the major-unit decimal
+ * string that `toDecimalString` produced with integer maths.
+ */
+export function formatMoney(amount: Money, locale = 'en-IN'): string {
+  return new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: amount.currency,
+    minimumFractionDigits: minorUnitExponent(amount.currency),
+  }).format(Number(toDecimalString(amount.amountMinor, amount.currency)));
+}
+
+/**
  * Minor units → the decimal string PayPal and Cashfree quote.
  *
  * Integer maths only. `(amountMinor / 100).toFixed(2)` would route the value

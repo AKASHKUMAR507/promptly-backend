@@ -71,6 +71,26 @@ module.exports = {
   },
   overrides: [
     {
+      // Application code must not reach into the frontend's source. The
+      // contract tests may, and only they: `@frontend/*` resolves outside this
+      // repository and is deliberately absent from the build config, so a
+      // src/ file importing it would compile locally and fail in Docker.
+      files: ['src/**/*.ts'],
+      rules: {
+        'no-restricted-imports': [
+          'error',
+          {
+            patterns: [
+              {
+                group: ['@frontend/*'],
+                message: '@frontend/* is for contract tests only; it is not in the build.',
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
       // domain/ is pure. Zod and nothing else.
       files: ['src/domain/**/*.ts'],
       rules: {
@@ -158,6 +178,11 @@ module.exports = {
         '@typescript-eslint/no-unsafe-assignment': 'off',
         '@typescript-eslint/no-unsafe-member-access': 'off',
         '@typescript-eslint/no-unsafe-call': 'off',
+        '@typescript-eslint/no-unsafe-return': 'off',
+        // A test asserts on a value it created three lines earlier; a non-null
+        // assertion there fails loudly at exactly the point a maintainer is
+        // already looking.
+        '@typescript-eslint/no-non-null-assertion': 'off',
         'no-console': 'off',
         'import/no-default-export': 'off',
       },

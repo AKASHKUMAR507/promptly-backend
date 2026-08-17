@@ -37,6 +37,19 @@ export default defineConfig({
       '@platform': resolve(__dirname, 'src/platform'),
       '@modules': resolve(__dirname, 'src/modules'),
       '@domain': resolve(__dirname, 'src/domain'),
+
+      /**
+       * The frontend's own source, for contract tests only.
+       *
+       * The Zod schemas under `@frontend/payments/gateways/*` are what
+       * `payments-web` parses our responses with. Importing them rather than
+       * copying them is the entire point: a copy would agree with itself
+       * forever while the real client drifted, and the first anyone would know
+       * is a blank checkout in production. Nothing under `src/` may use this
+       * alias — it exists in the test config and not in tsconfig for that
+       * reason.
+       */
+      '@frontend': resolve(__dirname, '../payments-web/src'),
     },
   },
 });

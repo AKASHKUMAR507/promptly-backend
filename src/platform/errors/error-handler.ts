@@ -51,6 +51,17 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     return;
   }
 
+  // A malformed or oversized body is the caller's mistake, not ours. Without
+  // this, body-parser's SyntaxError falls through to the 500 below and a typo
+  // in a curl command is reported as a server fault.
+  if (err instanceof SyntaxError && 'body' in err) {
+    logger.warn({ requestId }, 'request body could not be parsed');
+    res.status(400).json({
+      error: { code: 'invalid_json', message: 'That request body is not valid JSON.', requestId },
+    });
+    return;
+  }
+
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     // P2002 unique violation, P2025 record not found. These usually mean a race
     // the application already guards; surfacing them as 409/404 keeps the client

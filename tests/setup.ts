@@ -31,7 +31,6 @@ const defaults: Record<string, string> = {
   ACCESS_TOKEN_TTL_SECONDS: '900',
   REFRESH_TOKEN_TTL_DAYS: '30',
 
-  COOKIE_DOMAIN: 'localhost',
   CORS_ORIGINS: 'http://localhost:5173',
   GOOGLE_CLIENT_ID: 'test.apps.googleusercontent.com',
 

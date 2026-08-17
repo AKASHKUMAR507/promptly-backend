@@ -2,10 +2,13 @@ import { env } from '@config/env';
 import { logger } from '@platform/logging/logger';
 import { connectDatabase, disconnectDatabase } from '@platform/db/prisma';
 import { connectRedis, disconnectRedis } from '@platform/cache/redis';
+import { startScheduledJobs, stopScheduledJobs } from './jobs/scheduler';
 import { createApp } from './app';
 
 async function main(): Promise<void> {
   await Promise.all([connectDatabase(), connectRedis()]);
+
+  startScheduledJobs();
 
   const app = createApp();
   const server = app.listen(env.PORT, () => {
@@ -25,6 +28,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, 'shutting down');
+    stopScheduledJobs();
 
     const hardStop = setTimeout(() => {
       logger.error('drain exceeded 30s; exiting');

@@ -279,6 +279,21 @@ it('never returns promptText outside the guarded route', async () => {
 endpoint is covered the moment it is registered. If this test is failing, do not
 add an exception — find out why the text got out.
 
+**There are two defences here, and this test sees only one of them.** It proves
+nothing reaches the wire. `tests/security/projection-boundary.test.ts` proves
+something separate and stronger: `promptText` is never *loaded* on a listing
+path at all, because it is not in `LISTING_SELECT`. A value that was never
+selected cannot leak through a logging middleware, an error serialiser, a
+debugger or a heap dump — none of which are routes, and none of which the sweep
+would catch.
+
+That the two are genuinely independent was established by trying to break them.
+Adding `promptText` back to `LISTING_SELECT` does **not** fail the sweep,
+because `toListing` builds its result field by field rather than spreading the
+row. Making `toListing` spread does fail it, on `GET /prompts`,
+`GET /prompts/:id` and `GET /library` at once. Keep both tests: either one alone
+lets the other rot silently.
+
 ---
 
 ## 10. Recipes

@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import { env } from '@config/env';
 import { errorHandler, notFoundHandler } from '@platform/errors/error-handler';
 import { requestId } from '@platform/middleware/request-id';
+import { webhookRouter } from '@modules/payments/webhook.routes';
 import { apiRouter } from './routes';
 
 /**
@@ -41,11 +42,13 @@ export function createApp(): Express {
   // verification (SRS FR-5.32, FR-5.34). This is the single most commonly
   // broken line in a payments backend — see the troubleshooting table in
   // PROJECT_STARTUP.md §12.
-  //
-  // The webhook router is registered in a later phase; the mount point is
-  // reserved here so it cannot accidentally be added after the parser.
+  app.use(env.API_BASE_PATH, webhookRouter);
 
-  app.use(express.json({ limit: '100kb' }));
+  // `strict: false` accepts a top-level JSON primitive. The frontend's HTTP
+  // interceptor posts `null` to /auth/refresh — the credential is the cookie —
+  // and body-parser's default would reject that as a syntax error, turning
+  // every token refresh in the product into a failure (API.md §5.4).
+  app.use(express.json({ limit: '100kb', strict: false }));
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 
   app.use(env.API_BASE_PATH, apiRouter);

@@ -102,15 +102,19 @@ model Session {
 
 model OtpChallenge {
   id         String     @id @default(uuid()) @db.Uuid
-  phone      String
-  codeHash   String     @map("code_hash")
+  /// An E.164 number for PHONE_VERIFY; whichever of email or phone the buyer
+  /// used for PASSWORD_RESET. One table because the expiry, attempt-counting
+  /// and single-use consumption rules are identical, and a second copy of those
+  /// rules is the one that would drift.
+  identifier String
+  codeHash   String     @unique @map("code_hash")
   purpose    OtpPurpose
   attempts   Int        @default(0)
   consumedAt DateTime?  @map("consumed_at")
   expiresAt  DateTime   @map("expires_at")
   createdAt  DateTime   @default(now()) @map("created_at")
 
-  @@index([phone, purpose, expiresAt])
+  @@index([identifier, purpose, expiresAt])
   @@map("otp_challenges")
 }
 
