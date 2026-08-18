@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { CATEGORY_NAMES } from '@domain/catalogue';
 import { asyncHandler } from '@platform/http/async-handler';
-import { authenticate } from '@platform/middleware/authenticate';
+import { authenticate, optionalAuth } from '@platform/middleware/authenticate';
 import { rateLimit } from '@platform/middleware/rate-limit';
 import { validate } from '@platform/middleware/validate';
 import { toListing } from '@modules/catalogue/listing.mapper';
@@ -63,24 +63,32 @@ libraryRouter.get(
  * The paywall.
  *
  * The only route in the service that returns prompt text, and the single
- * exception in the security sweep over the route table. Three things guard it:
+ * exception in the security sweep over the route table.
  *
- * - `authenticate` — a 401 with no token, so anonymous bulk collection is not
- *   even a request that reaches the service.
- * - the rate limit — 60/min/user, which blunts extraction from a session that
- *   has been stolen rather than guessed (SRS FR-6.14).
- * - `releasePromptText` — the entitlement read, on every single call.
+ * It is `optionalAuth`, not `authenticate`, because a free prompt has nobody
+ * to check: demanding a sign-in to copy something that is being given away is a
+ * wall in front of an open door. The decision does not live here — the route
+ * hands whoever is calling (possibly nobody) to `releasePromptText`, which
+ * reads the prompt's `access` key and answers 401 or 403 itself for a paid
+ * one. Keeping that in one place is what makes the rule auditable.
  *
- * `private, no-store` because a shared cache holding this would be a paywall
- * with a copy of everything behind it.
+ * Two things still guard the route itself:
+ *
+ * - the rate limit — 60/min, keyed on the user when there is one and on the IP
+ *   when there is not, which blunts bulk extraction whether the session was
+ *   stolen or never existed (SRS FR-6.14).
+ * - `private, no-store` — a shared cache holding this would be a paywall with
+ *   a copy of everything behind it. Free text is stored no differently: the
+ *   response is per-caller either way, and a cache that learned to tell the two
+ *   apart would be one more thing that can be wrong.
  */
 libraryRouter.get(
   '/prompts/:id/full',
-  authenticate,
+  optionalAuth,
   rateLimit({ name: 'prompt-full', key: 'user', points: 60, duration: 60 }),
   validate({ params: z.object({ id: z.string().uuid() }) }),
   asyncHandler(async (req, res) => {
-    const unlocked = await releasePromptText(req.user?.id as string, req.params['id'] as string);
+    const unlocked = await releasePromptText(req.user?.id, req.params['id'] as string);
     res.set('Cache-Control', 'private, no-store');
     res.json(unlocked);
   }),

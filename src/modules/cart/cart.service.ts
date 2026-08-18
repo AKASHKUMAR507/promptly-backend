@@ -87,6 +87,17 @@ export async function addItem(
     throw new NotFoundError('prompt_not_found');
   }
 
+  // A free prompt cannot be sold, so it cannot be carried to a checkout. Left
+  // to itself the cart would build an order line worth nothing, and a cart of
+  // nothing but free lines would build a zero-total order that no gateway will
+  // accept — a failure discovered three screens later, at the payment. Refused
+  // here instead, where the buyer is still looking at the thing they clicked.
+  if (prompt.access === 'FREE') {
+    throw new UnprocessableError('prompt_is_free', {
+      userMessage: 'That prompt is free — open it and copy the text.',
+    });
+  }
+
   if (userId !== undefined && (await cartRepository.ownsPrompt(userId, promptId))) {
     throw new ConflictError('already_owned', {
       userMessage: 'That prompt is already in your library.',

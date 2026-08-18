@@ -32,8 +32,63 @@ export function signAccessToken(userId: string): string {
   });
 }
 
+/**
+ * The data for a paid prompt, created rather than borrowed from the catalogue.
+ *
+ * The launch catalogue is entirely free, and a free prompt releases its text to
+ * anybody — which would make the paywall tests pass for the wrong reason and
+ * keep passing straight through a regression. Anything testing the guarded path
+ * must own the row it tests against, so that it is guaranteed to be a row that
+ * is actually guarded.
+ */
+async function paidPromptData() {
+  const suffix = randomUUID();
+  const [category, creator] = await Promise.all([
+    prisma.category.findFirstOrThrow(),
+    prisma.creator.findFirstOrThrow(),
+  ]);
+
+  return {
+    slug: `paid-fixture-${suffix}`,
+    title: `Paid fixture prompt ${suffix}`,
+    categoryId: category.id,
+    creatorId: creator.id,
+    access: 'PAID' as const,
+    priceMinor: 129900,
+    currency: 'INR' as const,
+    outputType: 'IMAGE' as const,
+    aspect: 'R3_4' as const,
+    model: 'Midjourney v6',
+    tokens: 180,
+    promptText:
+      `A guarded fixture prompt ${suffix} — every word of this sentence sits behind ` +
+      'the paywall and must never appear in a response that is not the release path.',
+    previewText: 'A guarded fixture prompt',
+    status: 'PUBLISHED' as const,
+    publishedAt: new Date(),
+  };
+}
+
+export async function seedPaidPrompt(): Promise<{ id: string; promptText: string }> {
+  return prisma.prompt.create({
+    data: await paidPromptData(),
+    select: { id: true, promptText: true },
+  });
+}
+
+/** A free prompt from the seeded catalogue — the launch product, unguarded. */
+export async function findFreePrompt(): Promise<{ id: string; promptText: string }> {
+  return prisma.prompt.findFirstOrThrow({
+    where: { status: 'PUBLISHED', access: 'FREE' },
+    select: { id: true, promptText: true },
+  });
+}
+
 export async function seedBuyerWithPurchase(): Promise<SeededBuyer> {
-  const prompt = await prisma.prompt.findFirstOrThrow({ where: { status: 'PUBLISHED' } });
+  const prompt = await prisma.prompt.create({
+    data: await paidPromptData(),
+    select: { id: true, priceMinor: true, currency: true, title: true, promptText: true },
+  });
 
   const email = `buyer-${randomUUID()}@example.test`;
   const user = await prisma.user.create({
@@ -139,5 +194,11 @@ export async function resetTransactionalTables(): Promise<void> {
       webhook_events, idempotency_records, users
     RESTART IDENTITY CASCADE
   `);
+
+  // Fixture prompts are created per test rather than seeded, so they go too —
+  // after the truncate, because order lines and entitlements reference them.
+  // Matched on slug rather than on `access`, so a catalogue row deliberately
+  // marked paid would survive a test run that happened to touch it.
+  await prisma.prompt.deleteMany({ where: { slug: { startsWith: 'paid-fixture-' } } });
 }
 

@@ -1,6 +1,8 @@
 import {
+  ACCESS_TO_WIRE,
   ASPECT_TO_WIRE,
   OUTPUT_TO_WIRE,
+  type DbAccess,
   type DbAspect,
   type DbOutputType,
   type Listing,
@@ -21,6 +23,7 @@ import type { Currency } from '@domain/money';
 export const LISTING_SELECT = {
   id: true,
   title: true,
+  access: true,
   priceMinor: true,
   currency: true,
   outputType: true,
@@ -37,6 +40,7 @@ export const LISTING_SELECT = {
 export interface PromptListingRow {
   id: string;
   title: string;
+  access: DbAccess;
   priceMinor: number;
   currency: Currency;
   outputType: DbOutputType;
@@ -55,6 +59,7 @@ export function toListing(row: PromptListingRow): Listing {
     id: row.id,
     title: row.title,
     category: row.category.name,
+    access: ACCESS_TO_WIRE[row.access],
     price: { amountMinor: row.priceMinor, currency: row.currency },
     creator: row.creator.name,
     outputType: OUTPUT_TO_WIRE[row.outputType],

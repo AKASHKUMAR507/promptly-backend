@@ -12,6 +12,7 @@ import type { Tx } from '@platform/db/transaction';
 export const CART_PROMPT_SELECT = {
   id: true,
   title: true,
+  access: true,
   priceMinor: true,
   currency: true,
   aspect: true,
@@ -21,7 +22,7 @@ export const CART_PROMPT_SELECT = {
 
 export type CartPromptRow = Pick<
   Prompt,
-  'id' | 'title' | 'priceMinor' | 'currency' | 'aspect' | 'posterUrl' | 'status'
+  'id' | 'title' | 'access' | 'priceMinor' | 'currency' | 'aspect' | 'posterUrl' | 'status'
 >;
 
 export type CartWithItems = Cart & { items: (CartItem & { prompt: CartPromptRow })[] };

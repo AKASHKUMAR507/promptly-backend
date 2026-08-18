@@ -33,6 +33,7 @@ describe('the projection boundary', () => {
     const row = {
       id: 'p1',
       title: 'A title',
+      access: 'PAID' as const,
       priceMinor: 54900,
       currency: 'INR' as const,
       outputType: 'IMAGE' as const,

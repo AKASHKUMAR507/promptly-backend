@@ -156,6 +156,11 @@ model Prompt {
   title       String
   categoryId  String       @map("category_id") @db.Uuid
   creatorId   String       @map("creator_id") @db.Uuid
+  /// Free or paid. The single key that decides whether this prompt is sold or
+  /// simply given away: FREE releases its text to anyone, PAID releases it only
+  /// to a buyer holding an Entitlement. The prompts_access_price CHECK keeps it
+  /// honest — FREE costs exactly nothing, PAID costs something.
+  access      AccessType   @default(PAID)
   priceMinor  Int          @map("price_minor") // paise; CHECK >= 0
   currency    Currency     @default(INR)
   outputType  OutputType   @map("output_type")
@@ -180,12 +185,18 @@ model Prompt {
 
   @@index([status, publishedAt(sort: Desc), id])
   @@index([categoryId, status])
+  @@index([access, status])
   @@index([priceMinor])
   /// Trigram index for fuzzy title matching. Declared here rather than in raw
   /// SQL because Prisma can represent it, and anything Prisma can represent but
   /// does not know about is reported as drift on every `migrate dev`.
   @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
   @@map("prompts")
+}
+
+enum AccessType {
+  FREE
+  PAID
 }
 
 enum PromptStatus {

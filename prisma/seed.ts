@@ -1,4 +1,4 @@
-import { PrismaClient, type Aspect, type OutputType } from '@prisma/client';
+import { PrismaClient, type AccessType, type Aspect, type OutputType } from '@prisma/client';
 import { toPreviewText } from '../src/modules/catalogue/preview';
 import { PROMPT_CATALOGUE, type CatalogueRow } from './catalogue-fixture';
 
@@ -34,6 +34,11 @@ const ASPECT_TO_ENUM: Record<CatalogueRow['aspect'], Aspect> = {
   '2/3': 'R2_3',
   '16/9': 'R16_9',
   '9/16': 'R9_16',
+};
+
+const ACCESS_TO_ENUM: Record<CatalogueRow['access'], AccessType> = {
+  free: 'FREE',
+  paid: 'PAID',
 };
 
 const OUTPUT_TO_ENUM: Record<CatalogueRow['outputType'], OutputType> = {
@@ -74,13 +79,21 @@ async function main(): Promise<void> {
     const category = await prisma.category.findUniqueOrThrow({ where: { name: row.category } });
     const creator = await prisma.creator.findUniqueOrThrow({ where: { name: row.creator } });
 
+    const access = ACCESS_TO_ENUM[row.access];
+
     const data = {
       title: row.title,
       categoryId: category.id,
       creatorId: creator.id,
+      access,
       // Already paise in the fixture. No conversion — this is the one number in
       // the system where a stray multiplication is somebody's money.
-      priceMinor: row.priceMinor,
+      //
+      // A free prompt is stored at zero. The fixture's figure is what the prompt
+      // would cost if it were sold, kept there so that flipping `access` back to
+      // `paid` restores the price with it; `prompts_access_price` rejects any
+      // other pairing, so this is the only value the row can take.
+      priceMinor: access === 'FREE' ? 0 : row.priceMinor,
       currency: 'INR' as const,
       outputType: OUTPUT_TO_ENUM[row.outputType],
       aspect: ASPECT_TO_ENUM[row.aspect],
@@ -99,12 +112,16 @@ async function main(): Promise<void> {
     });
   }
 
-  const [categories, creators, prompts] = await Promise.all([
+  const [categories, creators, prompts, free] = await Promise.all([
     prisma.category.count(),
     prisma.creator.count(),
     prisma.prompt.count({ where: { status: 'PUBLISHED' } }),
+    prisma.prompt.count({ where: { status: 'PUBLISHED', access: 'FREE' } }),
   ]);
-  console.log(`seeded ${categories} categories, ${creators} creators, ${prompts} published prompts`);
+  console.log(
+    `seeded ${categories} categories, ${creators} creators, ${prompts} published prompts ` +
+      `(${free} free, ${prompts - free} paid)`,
+  );
 }
 
 main()

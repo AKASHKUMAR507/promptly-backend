@@ -18,7 +18,14 @@ export interface CheckoutLine {
 
 export interface DroppedLine {
   promptId: string;
-  reason: 'already_owned' | 'unavailable';
+  /**
+   * `now_free` covers a prompt that was paid when it went into the cart and is
+   * free by the time it reaches the checkout. The cart refuses to take a free
+   * prompt, so this can only arrive through a catalogue edit under a sitting
+   * cart — rare, but the alternative is charging for something we now give
+   * away, or refusing the whole order over one line.
+   */
+  reason: 'already_owned' | 'unavailable' | 'now_free';
 }
 
 export interface AvailableMethod {
@@ -108,13 +115,17 @@ export async function createCheckoutSession(userId: string): Promise<CheckoutSes
     // ── Prices come from the catalogue, now. ──────────────────────────────
     const prompts = await tx.prompt.findMany({
       where: { id: { in: cartPromptIds }, status: 'PUBLISHED' },
-      select: { id: true, title: true, priceMinor: true, currency: true },
+      select: { id: true, title: true, access: true, priceMinor: true, currency: true },
     });
 
     const dropped: DroppedLine[] = [];
     const lines = prompts.flatMap((prompt) => {
       if (owned.has(prompt.id)) {
         dropped.push({ promptId: prompt.id, reason: 'already_owned' });
+        return [];
+      }
+      if (prompt.access === 'FREE') {
+        dropped.push({ promptId: prompt.id, reason: 'now_free' });
         return [];
       }
       return [
@@ -135,8 +146,14 @@ export async function createCheckoutSession(userId: string): Promise<CheckoutSes
     }
 
     if (lines.length === 0) {
-      throw new UnprocessableError('already_owned', {
-        userMessage: 'Everything in your cart is already in your library.',
+      // Every line fell away. Say which reason dominates rather than asserting
+      // "already owned" over a cart that was actually made free underneath the
+      // buyer — a wrong explanation here sends them to the wrong screen.
+      const allFree = dropped.every((line) => line.reason === 'now_free');
+      throw new UnprocessableError(allFree ? 'nothing_to_pay_for' : 'already_owned', {
+        userMessage: allFree
+          ? 'Everything in your cart is free now — open each one and copy the text.'
+          : 'Everything in your cart is already in your library.',
         details: { droppedLines: dropped },
       });
     }
