@@ -4,7 +4,7 @@ import type { Express } from 'express';
 import request from 'supertest';
 import { createApp } from '@/app';
 import { redis } from '@platform/cache/redis';
-import { prisma, resetTransactionalTables } from '../fixtures/buyer';
+import { prisma, resetTransactionalTables, seedPaidPrompt } from '../fixtures/buyer';
 
 /**
  * The whole purchase, end to end, against the real application.
@@ -95,13 +95,21 @@ async function signup(): Promise<Session> {
   };
 }
 
+/**
+ * Two prompts that are actually for sale.
+ *
+ * Seeded per test rather than borrowed from the catalogue: the launch
+ * catalogue is entirely FREE, and a free prompt cannot be bought at all, so a
+ * purchase test that read the catalogue would be testing the refusal path
+ * while claiming to test the purchase.
+ */
 async function twoPrompts(): Promise<{ id: string; priceMinor: number }[]> {
-  return prisma.prompt.findMany({
-    where: { status: 'PUBLISHED' },
-    select: { id: true, priceMinor: true },
-    orderBy: { id: 'asc' },
-    take: 2,
-  });
+  const first = await seedPaidPrompt();
+  const second = await seedPaidPrompt();
+  return [
+    { id: first.id, priceMinor: first.priceMinor },
+    { id: second.id, priceMinor: second.priceMinor },
+  ];
 }
 
 describe('a purchase, end to end', () => {

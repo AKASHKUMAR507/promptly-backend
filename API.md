@@ -84,6 +84,7 @@ One shape, everywhere:
 | 403 | `not_entitled`, `forbidden` | `forbidden` |
 | 404 | `not_found`, `prompt_not_found`, `order_not_found` | `not_found` |
 | 409 | `email_taken`, `phone_taken`, `already_owned`, `idempotency_key_reuse`, `request_in_progress`, `payment_in_progress`, `order_already_paid` | `validation` |
+| 422 | `prompt_is_free`, `nothing_to_pay_for`, `cart_limit_exceeded`, `mixed_currency_cart` | `validation` |
 | 410 | `order_expired` | `validation` |
 | 422 | `cart_empty`, `cart_limit_exceeded`, `method_not_supported`, `mixed_currency_cart` | `validation` |
 | 429 | `rate_limited` | `rate_limited` |
@@ -100,7 +101,7 @@ One shape, everywhere:
 | GET | `/health/ready` | 🌐 | Readiness (DB + Redis) |
 | GET | `/prompts` | 👤 | **Gallery** — paginate, filter, search |
 | GET | `/prompts/:id` | 👤 | **Detail** |
-| GET | `/prompts/:id/full` | 🔒 | **Unlock** — entitlement-gated prompt text |
+| GET | `/prompts/:id/full` | 👤 | **Unlock** — free prompts to anyone, paid prompts to their buyer |
 | GET | `/categories` | 🌐 | Categories with counts |
 | GET | `/creators` | 🌐 | Creators with counts |
 | GET | `/cart` | 👤 | Read cart |
@@ -176,7 +177,8 @@ GET /api/v1/prompts?page=1&pageSize=2&category=Nature&query=fog&sort=relevance
       "id": "0f4a1c2e-3b6d-4a91-9f2b-77c0d1e5a884",
       "title": "Moss-covered forest ravine at dawn",
       "category": "Nature",
-      "price": { "amountMinor": 54900, "currency": "INR" },
+      "access": "free",
+      "price": { "amountMinor": 0, "currency": "INR" },
       "creator": "Iris Kwan",
       "outputType": "image",
       "aspect": "3/4",
@@ -188,6 +190,7 @@ GET /api/v1/prompts?page=1&pageSize=2&category=Nature&query=fog&sort=relevance
       "id": "b1d9f0aa-58c4-4f70-9b1a-2c31d5e77f10",
       "title": "Owl perched in blue hour fog",
       "category": "Animal",
+      "access": "paid",
       "price": { "amountMinor": 64900, "currency": "INR" },
       "creator": "Petra Voss",
       "outputType": "image",
@@ -200,6 +203,14 @@ GET /api/v1/prompts?page=1&pageSize=2&category=Nature&query=fog&sort=relevance
   "page": { "page": 1, "pageSize": 2, "totalItems": 2, "totalPages": 1, "hasNext": false }
 }
 ```
+
+> **`access` is the one key that decides whether a prompt is sold.** `"free"`
+> means the text is released to anybody who asks and the price is exactly
+> `0`; `"paid"` means the text is released only to a holder of an
+> entitlement and the price is greater than zero. The two halves cannot
+> disagree — a database CHECK constraint (`prompts_access_price`) rejects a
+> free row with a price and a paid row without one. **The launch catalogue is
+> entirely free.**
 
 **Response headers:** `Cache-Control: public, max-age=60`, `ETag`, `X-Request-Id`.
 A matching `If-None-Match` yields `304` with no body.
@@ -241,12 +252,19 @@ deliberately indistinguishable.
 
 ### 3.3 `GET /prompts/:id/full` — unlock 🔒
 
-**The only endpoint in the system that returns `promptText`.** Every call
-re-reads the entitlement row (FR-6.3).
+**The only endpoint in the system that returns `promptText`.**
+
+The route admits an anonymous caller; the service decides. It reads the
+prompt's `access` from a query that does not mention `promptText`, and only
+then loads the column:
+
+- `access = "free"` — released to anyone, signed in or not. No token needed.
+- `access = "paid"` — the entitlement row is re-read on every call (FR-6.3);
+  no token is `401`, a token without an entitlement is `403`.
 
 ```http
 GET /api/v1/prompts/0f4a1c2e-.../full
-Authorization: Bearer <accessToken>
+Authorization: Bearer <accessToken>   # omit entirely for a free prompt
 ```
 
 **200** — `Cache-Control: private, no-store`
@@ -258,14 +276,17 @@ Authorization: Bearer <accessToken>
 }
 ```
 
-**403** — no entitlement. The body contains no fragment of the text.
+**403** — a paid prompt, no entitlement. The body contains no fragment of the text.
 
 ```json
 { "error": { "code": "not_entitled", "message": "You do not own this prompt.", "requestId": "…" } }
 ```
 
-**Other errors:** `401 unauthenticated`, `404 prompt_not_found`,
-`429 rate_limited` (60 requests per user per minute).
+**401** — a paid prompt, no credentials at all (`unauthenticated`). A free
+prompt never reaches either branch.
+
+**Other errors:** `404 prompt_not_found`, `429 rate_limited` (60 requests
+per minute, per user, falling back to per IP for an anonymous caller).
 
 ### 3.4 `GET /categories` 🌐
 
@@ -326,8 +347,10 @@ always use `currentPrice` — a stale snapshot is never charged (FR-3.9).
 **200** — the whole cart, as above. Adding a duplicate is a no-op returning `200`;
 the cart is a set.
 
-**Errors:** `404 prompt_not_found`, `409 already_owned`, `422 cart_limit_exceeded`
-(50 lines).
+**Errors:** `404 prompt_not_found`, `409 already_owned`,
+`422 cart_limit_exceeded` (50 lines), `422 prompt_is_free` — a free prompt
+is not for sale, so it is refused at the door rather than becoming a
+zero-value order line.
 
 ### 4.3 `DELETE /cart/items/:promptId` 👤 · `DELETE /cart` 👤
 
@@ -490,7 +513,10 @@ absent by capability rather than by a special case — exactly as the frontend's
 Calling again with an unchanged cart returns the **same** order (FR-5.9).
 
 **Errors:** `401 unauthenticated` (this is the wall), `422 cart_empty`,
-`422 already_owned`, `422 mixed_currency_cart`.
+`422 already_owned`, `422 mixed_currency_cart`, `422 nothing_to_pay_for` —
+every line in the cart has since been made free, so there is nothing to
+charge for. A single line that turned free is dropped with `reason: "now_free"`
+rather than failing the checkout.
 
 ### 6.2 Payment endpoints — shape and rules
 

@@ -41,6 +41,7 @@ export type EnvGatewayId = (typeof GATEWAY_IDS)[number];
  * The rule this encodes: **a gateway you have enabled must be fully configured;
  * a gateway you have not enabled needs nothing.** Adopting a new provider is
  * therefore its keys in `.env`, its id in `ENABLED_GATEWAYS`, and a restart.
+ * Enabling none of them is allowed, and is what a free-only catalogue runs as.
  */
 const BaseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']),
@@ -92,6 +93,21 @@ const BaseEnvSchema = z.object({
   CASHFREE_SECRET_KEY: z.string().min(1).optional(),
   CASHFREE_MODE: z.enum(['sandbox', 'production']).default('sandbox'),
 
+  /**
+   * Which gateways this deployment routes to, in preference order.
+   *
+   * **May be empty**, and an empty value is a real configuration rather than a
+   * mistake: a catalogue that is entirely `FREE` sells nothing, so it needs no
+   * payment provider and should not be held hostage to a key it will never
+   * use. The alternative — pasting a placeholder Stripe key to satisfy a
+   * non-empty check — is worse than the absence, because it moves the failure
+   * from boot time to the first real charge.
+   *
+   * Nothing downstream has to handle the empty case specially: the registry is
+   * a map that ends up with no entries, `routableMethods` offers nothing, and
+   * an attempt to pay for a paid prompt fails loudly with
+   * `GatewayUnavailableError` instead of silently half-working.
+   */
   ENABLED_GATEWAYS: z
     .string()
     .transform((v) =>
@@ -100,7 +116,7 @@ const BaseEnvSchema = z.object({
         .map((s) => s.trim())
         .filter((s) => s !== ''),
     )
-    .pipe(z.array(z.enum(GATEWAY_IDS)).nonempty()),
+    .pipe(z.array(z.enum(GATEWAY_IDS))),
 
   /**
    * Absent disables receipt archiving. Receipts are still issued and their PDFs

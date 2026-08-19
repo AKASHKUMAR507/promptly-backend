@@ -1,0 +1,105 @@
+# Render blueprint — the first deployment of the Promptly API.
+#
+# What this describes: the API as a Docker service, and a managed Redis beside
+# it. It deliberately does NOT describe the database. Postgres is Neon, which
+# lives outside Render and outside this file, and DATABASE_URL is pasted in
+# rather than generated — a blueprint that could recreate the production
+# database is a blueprint that could replace it.
+#
+# Create it with Render → New → Blueprint, pointed at this repository. Every
+# `sync: false` variable is asked for once at that moment and stored by Render;
+# none of them are in this file, because this file is in git.
+#
+# Migrations are not run here. `prisma` is a devDependency and the runtime image
+# has only production dependencies, so `prisma migrate deploy` runs from a
+# checkout with dev dependencies — locally or in CI — before the deploy that
+# needs it. That is the expand-and-contract order in DEVOPS.md §4.3, and it is
+# the order that lets a schema change roll back.
+
+services:
+  - type: web
+    name: promptly-api
+    runtime: docker
+    dockerfilePath: ./docker/Dockerfile
+    dockerContext: .
+    plan: starter
+    region: oregon
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+
+      # Render routes to whatever port the service listens on; the app reads
+      # PORT and Express binds 0.0.0.0 by default.
+      - key: PORT
+        value: 8080
+
+      - key: API_BASE_PATH
+        value: /api/v1
+
+      # ── Neon ────────────────────────────────────────────────────────────────
+      # Two different hosts, and getting them the wrong way round is the classic
+      # failure: DATABASE_URL is the POOLED host (…-pooler…) for the running
+      # application, DIRECT_URL is the unpooled host, because a migration's
+      # advisory lock cannot survive PgBouncer's transaction pooling.
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+
+      # ── Redis ───────────────────────────────────────────────────────────────
+      # Rate limits, OTP challenges and idempotency records. Wired by Render, so
+      # there is no URL to copy and nothing to rotate by hand.
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: promptly-redis
+          property: connectionString
+
+      # ── Tokens ──────────────────────────────────────────────────────────────
+      # An RS256 keypair, generated once and pasted here. The private key never
+      # belongs in a repository, an image, or a chat window.
+      #   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt.key
+      #   openssl rsa -in jwt.key -pubout -out jwt.pub
+      # Paste each PEM whole, newlines and all; the config also accepts literal
+      # \n sequences and restores them at boot.
+      - key: JWT_PRIVATE_KEY
+        sync: false
+      - key: JWT_PUBLIC_KEY
+        sync: false
+      - key: JWT_ISSUER
+        value: promptly
+      - key: JWT_AUDIENCE
+        value: promptly-web
+
+      # ── The browser ─────────────────────────────────────────────────────────
+      # Exactly the origins the SPA is served from — no wildcard, no localhost in
+      # production. Comma-separated, and each one must parse as a URL.
+      - key: CORS_ORIGINS
+        sync: false
+
+      # COOKIE_DOMAIN is deliberately absent. Set it only when the API and the
+      # app are subdomains of one registrable domain (api.example.com serving
+      # app.example.com). A cookie with no Domain is scoped to the exact host
+      # that set it, which is the narrower and the correct default.
+
+      # ── Payments ────────────────────────────────────────────────────────────
+      # Empty, because the launch catalogue is entirely free and nothing is for
+      # sale. Add `stripe` here together with STRIPE_SECRET_KEY and
+      # STRIPE_WEBHOOK_SECRET on the day a prompt becomes paid; the service
+      # refuses to boot if a gateway is named without its credentials, which is
+      # the failure you want.
+      - key: ENABLED_GATEWAYS
+        value: ''
+
+  - type: keyvalue
+    name: promptly-redis
+    plan: starter
+    region: oregon
+    # Redis holds rate-limit counters, OTP challenges and idempotency records —
+    # all of them short-lived and all of them reconstructible. Evicting the
+    # oldest key under memory pressure loses a rate-limit window, not a payment.
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []

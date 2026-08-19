@@ -69,10 +69,14 @@ async function paidPromptData() {
   };
 }
 
-export async function seedPaidPrompt(): Promise<{ id: string; promptText: string }> {
+export async function seedPaidPrompt(): Promise<{
+  id: string;
+  priceMinor: number;
+  promptText: string;
+}> {
   return prisma.prompt.create({
     data: await paidPromptData(),
-    select: { id: true, promptText: true },
+    select: { id: true, priceMinor: true, promptText: true },
   });
 }
 

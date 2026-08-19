@@ -4,7 +4,7 @@ import type { Express } from 'express';
 import request from 'supertest';
 import { createApp } from '@/app';
 import { redis } from '@platform/cache/redis';
-import { prisma, resetTransactionalTables } from '../fixtures/buyer';
+import { prisma, resetTransactionalTables, seedPaidPrompt } from '../fixtures/buyer';
 
 const BASE = '/api/v1';
 let app: Express;
@@ -148,7 +148,9 @@ describe('refresh token rotation', () => {
 
 describe('the guest cart', () => {
   it('follows a guest into their new account', async () => {
-    const prompt = await prisma.prompt.findFirstOrThrow({ where: { status: 'PUBLISHED' } });
+    // A paid prompt: the catalogue is free at launch, and a free prompt is
+    // refused by the cart, so borrowing one would empty the cart under test.
+    const prompt = await seedPaidPrompt();
     const guest = request.agent(app);
 
     await guest.post(`${BASE}/cart/items`).send({ promptId: prompt.id });

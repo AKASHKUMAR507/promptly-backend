@@ -685,3 +685,101 @@ non-production branches, and a shorter CloudWatch retention.
 - [ ] Review webhook signature failures
 - [ ] Review Dependabot and audit findings
 - [ ] Check database connection headroom against §6.2
+
+---
+
+## 13. Render — the first deployment
+
+§§5–6 describe where this service is *going*: ECS Fargate, Terraform, blue/green,
+an S3 receipt archive. This section describes where it *is*, which is a single
+Render service, because a marketplace that sells nothing does not need a
+three-tier VPC to be on the internet. Nothing here contradicts §5; it precedes
+it. When the traffic or the compliance story demands the AWS build, the Docker
+image and the environment contract move across unchanged — that is what the
+container boundary was for.
+
+### 13.1 What Render runs
+
+[`render.yaml`](./render.yaml) is a blueprint, and it declares exactly two things:
+
+| Service | What it is | Why here |
+|---|---|---|
+| `promptly-api` | The `docker/Dockerfile` image, health-checked at `/api/v1/health` | The same image §5 would run on Fargate |
+| `promptly-redis` | Managed Redis, `allkeys-lru` | Rate limits, OTP challenges, idempotency records — all short-lived, all reconstructible |
+
+**Postgres is not in the blueprint.** It is Neon, it lives outside Render, and
+`DATABASE_URL` is pasted rather than generated. A blueprint that can create the
+production database is a blueprint that can replace it.
+
+### 13.2 The two URLs that must not be swapped
+
+Neon gives out two hostnames that differ by six characters:
+
+| Variable | Host | Used by |
+|---|---|---|
+| `DATABASE_URL` | `…-pooler.…` (PgBouncer) | The running application |
+| `DIRECT_URL` | the same name without `-pooler` | Migrations only |
+
+A migration takes a Postgres advisory lock and holds it across statements;
+PgBouncer's transaction pooling hands each statement to a different backend, so
+the lock is taken by one connection and released by nobody. Pointing both
+variables at the pooler is the single most likely reason a first deploy hangs.
+
+### 13.3 Migrations are not run by the deploy
+
+The runtime image installs production dependencies only, and `prisma` is a
+devDependency — so `prisma migrate deploy` cannot run inside it, by
+construction rather than by oversight. Migrations run from a checkout that has
+dev dependencies, before the deploy that needs them:
+
+```bash
+npx prisma migrate deploy    # reads DIRECT_URL
+```
+
+That ordering is the expand-and-contract discipline of §4.3 stated as a
+procedure: the new schema must be live and backward-compatible *before* the new
+code, so that rolling the code back is always a safe move.
+
+### 13.4 Running with no payment gateway
+
+`ENABLED_GATEWAYS` is empty in the blueprint, and that is a configuration, not a
+gap. The launch catalogue is entirely `FREE`; nothing is for sale, so nothing
+needs a provider. The registry ends up an empty map, `routableMethods` offers
+nothing, and an attempt to pay for a paid prompt fails loudly with
+`GatewayUnavailableError`.
+
+Do **not** paste a placeholder key to fill the variable. `env.ts` validates key
+prefixes at boot, so a fake `sk_` value moves the failure from startup — where
+it is obvious and cheap — to the first real charge, where it is neither.
+
+Turning payments on later is: add the real keys, add `stripe` to
+`ENABLED_GATEWAYS`, redeploy. The service refuses to boot if a gateway is named
+without its credentials, which is exactly the failure you want at that moment.
+
+### 13.5 Variables Render asks for
+
+Everything marked `sync: false` in the blueprint is prompted for once when the
+blueprint is created and stored by Render, never by this repository:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | Neon pooled connection string |
+| `DIRECT_URL` | Neon unpooled connection string |
+| `JWT_PRIVATE_KEY` | RS256 private key PEM — generated once, pasted once, never committed |
+| `JWT_PUBLIC_KEY` | the matching public PEM |
+| `CORS_ORIGINS` | the SPA origin, exactly; no wildcard, no localhost |
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt.key
+openssl rsa -in jwt.key -pubout -out jwt.pub
+```
+
+`REDIS_URL` is wired by Render from the Redis service and is never typed by hand.
+
+### 13.6 What this deployment does not have
+
+Stated plainly so nobody assumes otherwise: no CDN, no WAF, no blue/green, no
+autoscaling beyond the instance plan, no S3 receipt archive, and no staging
+environment. Receipts are rendered from the database on demand, so their absence
+from S3 costs retention, not correctness. Each of these is §§5–8 work, and each
+is a deliberate later step rather than an oversight.

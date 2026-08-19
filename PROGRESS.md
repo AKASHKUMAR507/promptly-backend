@@ -1,7 +1,7 @@
 # Progress
 
 **Project:** Promptly Backend — API for the AI PROMPTS marketplace
-**Last updated:** 2026-08-17 23:55 IST
+**Last updated:** 2026-08-19 23:05 IST
 **Build order:** [BUILD_PROMPTS.md](./BUILD_PROMPTS.md) · **Phase 13 of 16 complete**
 
 ---
@@ -20,6 +20,30 @@ The only thing standing between that and real money is a Stripe key. When you
 paste one into `.env` and restart, that flow runs against Stripe — no code
 changes, no flags, no branches. Everything below is built to make that sentence
 true.
+
+### The launch catalogue is free
+
+Every prompt carries one explicit key, `access`, which is either `FREE` or
+`PAID`. It is not derived from the price and it cannot drift out of step with
+it: a Postgres CHECK constraint (`prompts_access_price`) accepts a free row
+only at price zero and a paid row only above zero, so the two halves are
+incapable of disagreeing.
+
+A **free** prompt releases its text to anybody who asks — no account, no cart,
+no payment — and the frontend simply copies it to the clipboard. It also cannot
+be bought: the cart refuses it with `422 prompt_is_free` rather than building a
+zero-value order line. A **paid** prompt behaves exactly as it always did, and
+not one line of the purchase path changed to make this true.
+
+The paywall doctrine survives intact. `releasePromptText` is still the only
+function in the codebase that selects `promptText`, and it still decides
+before it selects: the access key is read by a query that does not mention the
+guarded column, and the column is loaded only once the caller is allowed.
+
+**All 20 seeded prompts are FREE.** `PAID` is the column default, so an
+existing row keeps its paywall and a forgetful `INSERT` gets the guarded
+behaviour, never the open one. Flipping the catalogue back to paid is an
+`UPDATE` and a re-seed — every row still carries the price it would sell for.
 
 ### Documentation — complete, and now corrected
 
@@ -41,7 +65,8 @@ rewritten.
 
 ### Code — phases 0 to 13 of 16
 
-`typecheck`, `lint`, `build` and **41 tests** are all green.
+`typecheck`, `lint`, `build` and **49 tests** are all green (40 more on the
+frontend).
 
 | Phase | What was built | Verified by |
 |---|---|---|
@@ -209,6 +234,25 @@ curl -b jar.txt -X POST localhost:8080/api/v1/checkout/session \
 
 Step 4 is the payment, and that is where a Stripe key is needed.
 
+### The cloud database (Neon)
+
+The API now runs against **Neon**, not the local container: project
+`promptly-backend` (`crimson-heart-94454857`), region `aws-us-east-2`,
+database `neondb`, branch `br-damp-pine-ay8o9sr7`. All five migrations are
+applied and the catalogue is seeded there — 20 free prompts, 10 categories,
+5 creators, and the `prompts_access_price` CHECK live on the table.
+
+`.env` holds two URLs and they are **not** the same host. `DATABASE_URL` is
+Neon's *pooled* host (`…-pooler…`), which is what the application should use.
+`DIRECT_URL` must be the *unpooled* host — the same name with `-pooler`
+removed — because a migration takes an advisory lock that PgBouncer's
+transaction pooling cannot hold across statements. Pointing both at the pooler
+is the mistake that makes `prisma migrate deploy` hang or fail.
+
+To point back at the local container instead, uncomment the two localhost lines
+at the top of `.env`. The local Postgres is still there and still seeded; it is
+now the second database, not the first.
+
 ### The data
 
 | Thing | Where | Access |
@@ -220,14 +264,30 @@ Step 4 is the payment, and that is where a Stripe key is needed.
 | Browse the data | `npm run db:studio` → **http://localhost:5555** | Prisma Studio, all tables |
 | SQL directly | `docker exec -it promptly-postgres psql -U promptly -d promptly` | |
 
-Catalogue: **20 published prompts**, 10 categories, 5 creators, priced in paise
+Catalogue: **20 published prompts**, all `access = FREE` at price `0`, in 10
+categories from 5 creators. Prices are paise when a prompt is sold
 (`54900` = ₹549.00).
+
+To see a paid prompt behave like one, mark a row and give it a price — the
+CHECK constraint will reject either half on its own:
+
+```sql
+UPDATE prompts SET access = 'PAID', price_minor = 54900 WHERE slug = '<slug>';
+```
+
+The test database needs the same treatment as the dev one after a schema
+change; it is a **separate database** on the same instance:
+
+```bash
+DATABASE_URL='postgresql://promptly:promptly@localhost:5433/promptly_test?schema=public' DIRECT_URL="$DATABASE_URL" npx prisma migrate deploy
+DATABASE_URL='…promptly_test…' DIRECT_URL="$DATABASE_URL" npx tsx prisma/seed.ts
+```
 
 ### Useful commands
 
 ```bash
 npm run dev            # dev server, watch mode
-npm test               # 41 tests: unit, contract, integration, security
+npm test               # 49 tests: unit, contract, integration, security
 npm run typecheck      # tsc --noEmit
 npm run lint           # eslint, zero warnings tolerated
 npm run build          # production build
@@ -323,6 +383,8 @@ the process at startup, never at checkout.
 
 | Date | Phases | Summary |
 |---|---|---|
+| 2026-08-19 23:05 IST | 15 (partial) | **The database moved to the cloud.** The Neon project was empty — no migrations, no rows. All five migrations were applied and the catalogue seeded there, verified by querying Neon directly rather than trusting the seeder: 20 prompts, all `FREE`, none priced, no preview equal to its prompt body, and `prompts_access_price` present on the table. `DIRECT_URL` was corrected to Neon's unpooled host, since a migration's advisory lock cannot survive PgBouncer. The API boots against it — `/health/ready` reports database and Redis ok, the gallery serves free prompts at price zero, an anonymous caller unlocks one under `private, no-store`, and the cart refuses it with `422 prompt_is_free`. Redis is still the local container. |
+| 2026-08-19 22:10 IST | 13+ | **Free and paid prompts.** A new `access` column (`FREE`/`PAID`) with a biconditional CHECK constraint tying it to the price, a migration, and the whole launch catalogue seeded free. `releasePromptText` now decides on `access` before it ever selects `promptText`, so a free prompt releases to an anonymous caller while a paid one still answers 401 without a token and 403 without an entitlement. The cart refuses a free prompt (`422 prompt_is_free`) and checkout drops a line that turned free underneath a sitting cart (`now_free`, or `422 nothing_to_pay_for` when every line does). The frontend copies a free prompt straight to the clipboard from the gallery tile or the detail modal, sharing one query-cache entry so the grid never prefetches 20 prompt bodies. The purchase tests now seed their own paid prompts — borrowing the catalogue would have made every paywall assertion pass for the wrong reason. 49 backend tests and 40 frontend tests green; typecheck and lint clean on both. |
 | 2026-08-17 23:55 IST | 5–13 | The complete purchase path: security sweep, identity with refresh-token reuse detection, guest cart with merge-on-login, the login wall and server-side pricing, the payment core and all four gateway adapters, webhooks and the one settlement transaction, the paywall, library, receipts with server-rendered PDFs, payment history, and reconciliation. Provider keys became conditional on `ENABLED_GATEWAYS`, so adding a key and restarting is the entire integration. Two real bugs found and fixed by the tests (a `MISMATCHED` verdict being overwritten, a cookie domain that discarded sessions). 41 tests; typecheck, lint and build clean. Three documents corrected where the code proved them wrong. |
 | 2026-08-15 17:40 IST | 0–4 | Scaffold, schema with rule-carrying constraints, catalogue seeded from the frontend fixture, platform layer, public gallery with search and filters. |
 | 2026-08-15 13:51 IST | — | Nine specification documents written and reviewed. |
