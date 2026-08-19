@@ -1,0 +1,544 @@
+// Promptly Backend — data model.
+//
+// The constraints in this file and in the hand-written migration alongside it
+// carry business rules. See HLD.md §6.2 for which rule each one enforces: a
+// missing constraint is a silent hole, not a cosmetic gap.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // pooled endpoint
+  directUrl = env("DIRECT_URL") // direct endpoint — migrations only
+}
+
+/**
+ * ─────────────────────────── Identity ───────────────────────────
+ */
+
+model User {
+  id              String     @id @default(uuid()) @db.Uuid
+  name            String
+  email           String?    @unique // normalised lower-case
+  phone           String?    @unique // E.164
+  passwordHash    String?    @map("password_hash") // null for Google-only accounts
+  emailVerifiedAt DateTime?  @map("email_verified_at")
+  phoneVerifiedAt DateTime?  @map("phone_verified_at")
+  avatarUrl       String?    @map("avatar_url")
+  role            UserRole   @default(BUYER)
+  status          UserStatus @default(ACTIVE)
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @updatedAt @map("updated_at")
+
+  identities   AuthIdentity[]
+  sessions     Session[]
+  carts        Cart[]
+  orders       Order[]
+  payments     Payment[]
+  entitlements Entitlement[]
+  receipts     Receipt[]
+
+  @@index([createdAt])
+  @@map("users")
+}
+
+enum UserRole {
+  BUYER
+  ADMIN
+  SUPPORT
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+/// One row per way a user can prove who they are.
+/// A Google sign-in for an email that already has a password account links here
+/// rather than creating a second User (SRS FR-4.10).
+model AuthIdentity {
+  id                String       @id @default(uuid()) @db.Uuid
+  userId            String       @map("user_id") @db.Uuid
+  provider          AuthProvider
+  providerAccountId String       @map("provider_account_id") // Google `sub`, or the user id for PASSWORD
+  createdAt         DateTime     @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("auth_identities")
+}
+
+enum AuthProvider {
+  PASSWORD
+  GOOGLE
+}
+
+/// A refresh-token family. Rotation replaces the row; reuse of a rotated token
+/// revokes every row sharing `familyId` (SRS FR-4.19).
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  familyId  String    @map("family_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") // sha256 of the opaque token
+  userAgent String?   @map("user_agent")
+  ipAddress String?   @map("ip_address")
+  expiresAt DateTime  @map("expires_at")
+  rotatedAt DateTime? @map("rotated_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model OtpChallenge {
+  id         String     @id @default(uuid()) @db.Uuid
+  /// An E.164 number for PHONE_VERIFY; whichever of email or phone the buyer
+  /// used for PASSWORD_RESET. One table because the expiry, attempt-counting
+  /// and single-use consumption rules are identical, and a second copy of those
+  /// rules is the one that would drift.
+  identifier String
+  codeHash   String     @unique @map("code_hash")
+  purpose    OtpPurpose
+  attempts   Int        @default(0)
+  consumedAt DateTime?  @map("consumed_at")
+  expiresAt  DateTime   @map("expires_at")
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  @@index([identifier, purpose, expiresAt])
+  @@map("otp_challenges")
+}
+
+enum OtpPurpose {
+  PHONE_VERIFY
+  PASSWORD_RESET
+}
+
+/**
+ * ─────────────────────────── Catalogue ──────────────────────────
+ */
+
+model Category {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @unique // MUST be one of the frontend's ten CATEGORIES
+  slug      String   @unique
+  sortOrder Int      @default(0) @map("sort_order")
+  prompts   Prompt[]
+
+  @@map("categories")
+}
+
+model Creator {
+  id      String   @id @default(uuid()) @db.Uuid
+  name    String   @unique
+  slug    String   @unique
+  bio     String?
+  prompts Prompt[]
+
+  @@map("creators")
+}
+
+/// The saleable good. `promptText` is the product; `previewText` is the shop
+/// window. No query outside EntitlementService.releasePromptText may select
+/// `promptText` — see LISTING_SELECT in modules/catalogue/listing.mapper.ts.
+model Prompt {
+  id          String       @id @default(uuid()) @db.Uuid
+  slug        String       @unique
+  title       String
+  categoryId  String       @map("category_id") @db.Uuid
+  creatorId   String       @map("creator_id") @db.Uuid
+  /// Free or paid. The single key that decides whether this prompt is sold or
+  /// simply given away: FREE releases its text to anyone, PAID releases it only
+  /// to a buyer holding an Entitlement. The prompts_access_price CHECK keeps it
+  /// honest — FREE costs exactly nothing, PAID costs something.
+  access      AccessType   @default(PAID)
+  priceMinor  Int          @map("price_minor") // paise; CHECK >= 0
+  currency    Currency     @default(INR)
+  outputType  OutputType   @map("output_type")
+  aspect      Aspect
+  model       String // "Midjourney v6"
+  tokens      Int
+  promptText  String       @map("prompt_text") @db.Text // NEVER projected into a Listing
+  previewText String       @map("preview_text") @db.Text // derived, <=140 chars, word boundary
+  posterUrl   String?      @map("poster_url")
+  mediaUrl    String?      @map("media_url")
+  status      PromptStatus @default(DRAFT)
+  publishedAt DateTime?    @map("published_at")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+
+  category     Category      @relation(fields: [categoryId], references: [id])
+  creator      Creator       @relation(fields: [creatorId], references: [id])
+  cartItems    CartItem[]
+  orderLines   OrderLine[]
+  entitlements Entitlement[]
+
+  @@index([status, publishedAt(sort: Desc), id])
+  @@index([categoryId, status])
+  @@index([access, status])
+  @@index([priceMinor])
+  /// Trigram index for fuzzy title matching. Declared here rather than in raw
+  /// SQL because Prisma can represent it, and anything Prisma can represent but
+  /// does not know about is reported as drift on every `migrate dev`.
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@map("prompts")
+}
+
+enum AccessType {
+  FREE
+  PAID
+}
+
+enum PromptStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum OutputType {
+  IMAGE
+  VIDEO
+  GIF
+}
+
+/// Mapped to "3/4" … at the wire boundary; enum identifiers cannot contain "/".
+enum Aspect {
+  R3_4
+  R1_1
+  R4_3
+  R2_3
+  R16_9
+  R9_16
+}
+
+enum Currency {
+  INR
+  USD
+  EUR
+  GBP
+  AED
+  SGD
+}
+
+/**
+ * ───────────────────────────── Cart ─────────────────────────────
+ */
+
+/// Exactly one of userId / guestToken is set — enforced by the
+/// carts_owner_exclusive CHECK constraint, which Prisma cannot express.
+model Cart {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String?   @unique @map("user_id") @db.Uuid
+  guestToken String?   @unique @map("guest_token")
+  currency   Currency  @default(INR)
+  expiresAt  DateTime? @map("expires_at") // guests only; null for user carts
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  user  User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+
+  @@index([expiresAt])
+  @@map("carts")
+}
+
+model CartItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  cartId         String   @map("cart_id") @db.Uuid
+  promptId       String   @map("prompt_id") @db.Uuid
+  unitPriceMinor Int      @map("unit_price_minor") // snapshot at add-time; display only
+  addedAt        DateTime @default(now()) @map("added_at")
+
+  cart   Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  prompt Prompt @relation(fields: [promptId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, promptId]) // the cart is a set (SRS FR-3.5)
+  @@map("cart_items")
+}
+
+/**
+ * ──────────────────────── Orders & payments ─────────────────────
+ */
+
+model Order {
+  id            String      @id @default(uuid()) @db.Uuid
+  orderNumber   String      @unique @map("order_number") // ORD-2026-000123
+  userId        String      @map("user_id") @db.Uuid
+  status        OrderStatus @default(PENDING)
+  subtotalMinor Int         @map("subtotal_minor")
+  taxMinor      Int         @default(0) @map("tax_minor") // 0 in Phase 1; the column exists so GST is a rule change
+  totalMinor    Int         @map("total_minor")
+  currency      Currency
+  expiresAt     DateTime    @map("expires_at") // now + 30 min (SRS FR-5.8)
+  paidAt        DateTime?   @map("paid_at")
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  user     User        @relation(fields: [userId], references: [id])
+  lines    OrderLine[]
+  payments Payment[]
+  receipt  Receipt?
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([status, expiresAt])
+  @@map("orders")
+}
+
+enum OrderStatus {
+  PENDING
+  AWAITING_PAYMENT
+  PAID
+  CANCELLED
+  EXPIRED
+}
+
+/// Title and price are snapshotted. A later catalogue edit must not rewrite
+/// history on a paid order or its receipt (BRL-15).
+model OrderLine {
+  id             String @id @default(uuid()) @db.Uuid
+  orderId        String @map("order_id") @db.Uuid
+  promptId       String @map("prompt_id") @db.Uuid
+  titleSnapshot  String @map("title_snapshot")
+  unitPriceMinor Int    @map("unit_price_minor")
+
+  order  Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  prompt Prompt @relation(fields: [promptId], references: [id])
+
+  @@unique([orderId, promptId])
+  @@map("order_lines")
+}
+
+model Payment {
+  id               String        @id @default(uuid()) @db.Uuid
+  orderId          String        @map("order_id") @db.Uuid
+  userId           String        @map("user_id") @db.Uuid
+  gateway          GatewayId
+  gatewayReference String        @map("gateway_reference") // provider's own id
+  status           PaymentStatus @default(CREATED)
+  methodType       MethodType    @map("method_type")
+  amountMinor      Int           @map("amount_minor") // == order.totalMinor, always
+  currency         Currency
+  idempotencyKey   String        @map("idempotency_key")
+  failureCode      String?       @map("failure_code")
+  failureMessage   String?       @map("failure_message")
+  settledAt        DateTime?     @map("settled_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  order   Order          @relation(fields: [orderId], references: [id])
+  user    User           @relation(fields: [userId], references: [id])
+  events  PaymentEvent[]
+  refunds Refund[]
+  receipt Receipt?
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([status, createdAt]) // reconciliation sweep
+  @@index([orderId])
+  @@index([gateway, gatewayReference])
+  @@map("payments")
+}
+
+enum GatewayId {
+  STRIPE
+  RAZORPAY
+  PAYPAL
+  CASHFREE
+}
+
+enum MethodType {
+  CARD
+  UPI
+  NETBANKING
+  WALLET
+  PAYPAL_ACCOUNT
+  BANK_TRANSFER
+}
+
+enum PaymentStatus {
+  CREATED
+  REQUIRES_ACTION
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+/// Append-only. Never updated, never deleted (BRL-14) — enforced by rules in the
+/// hand-written migration.
+model PaymentEvent {
+  id         String         @id @default(uuid()) @db.Uuid
+  paymentId  String         @map("payment_id") @db.Uuid
+  fromStatus PaymentStatus? @map("from_status")
+  toStatus   PaymentStatus  @map("to_status")
+  source     EventSource
+  rawPayload Json?          @map("raw_payload")
+  createdAt  DateTime       @default(now()) @map("created_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId, createdAt])
+  @@map("payment_events")
+}
+
+enum EventSource {
+  API
+  WEBHOOK
+  POLL
+  RECONCILIATION
+  ADMIN
+}
+
+model Refund {
+  id               String       @id @default(uuid()) @db.Uuid
+  paymentId        String       @map("payment_id") @db.Uuid
+  gatewayReference String       @map("gateway_reference")
+  status           RefundStatus @default(PENDING)
+  amountMinor      Int          @map("amount_minor")
+  currency         Currency
+  reason           RefundReason
+  idempotencyKey   String       @unique @map("idempotency_key")
+  initiatedBy      String       @map("initiated_by") @db.Uuid
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@index([paymentId])
+  @@map("refunds")
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+enum RefundReason {
+  REQUESTED_BY_CUSTOMER
+  DUPLICATE
+  FRAUDULENT
+  OTHER
+}
+
+/**
+ * ────────────────────── Ownership & records ─────────────────────
+ */
+
+/// The library. The unique constraint is the whole anti-duplication story: a
+/// replayed webhook cannot grant twice (SRS FR-6.8).
+model Entitlement {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  promptId  String   @map("prompt_id") @db.Uuid
+  orderId   String   @map("order_id") @db.Uuid
+  paymentId String   @map("payment_id") @db.Uuid
+  grantedAt DateTime @default(now()) @map("granted_at")
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  prompt Prompt @relation(fields: [promptId], references: [id])
+
+  @@unique([userId, promptId])
+  @@index([userId, grantedAt(sort: Desc)])
+  @@map("entitlements")
+}
+
+/// One per settled payment (BRL-7). Immutable after insert (BRL-14).
+model Receipt {
+  id               String     @id @default(uuid()) @db.Uuid
+  number           String     @unique // AIP-2026-0007
+  paymentId        String     @unique @map("payment_id") @db.Uuid
+  orderId          String     @unique @map("order_id") @db.Uuid
+  userId           String     @map("user_id") @db.Uuid
+  gateway          GatewayId
+  gatewayReference String     @map("gateway_reference")
+  methodType       MethodType @map("method_type")
+  customerName     String     @map("customer_name")
+  customerEmail    String     @map("customer_email")
+  totalMinor       Int        @map("total_minor")
+  currency         Currency
+  issuedAt         DateTime   @default(now()) @map("issued_at")
+  pdfKey           String?    @map("pdf_key") // S3 key; null until the worker runs
+  pdfGeneratedAt   DateTime?  @map("pdf_generated_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+  order   Order   @relation(fields: [orderId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+
+  @@index([userId, issuedAt(sort: Desc)])
+  @@map("receipts")
+}
+
+/**
+ * ───────────────────────── Infrastructure ───────────────────────
+ */
+
+model IdempotencyRecord {
+  key            String           @id
+  userId         String?          @map("user_id") @db.Uuid
+  endpoint       String
+  requestHash    String           @map("request_hash") // sha256 of the canonical body
+  state          IdempotencyState @default(IN_PROGRESS)
+  responseStatus Int?             @map("response_status")
+  responseBody   Json?            @map("response_body")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  expiresAt      DateTime         @map("expires_at")
+
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}
+
+enum IdempotencyState {
+  IN_PROGRESS
+  COMPLETED
+}
+
+model WebhookEvent {
+  id          String        @id @default(uuid()) @db.Uuid
+  gateway     GatewayId
+  eventId     String        @map("event_id") // provider's event id
+  eventType   String        @map("event_type")
+  payload     Json
+  status      WebhookStatus @default(RECEIVED)
+  error       String?
+  receivedAt  DateTime      @default(now()) @map("received_at")
+  processedAt DateTime?     @map("processed_at")
+
+  @@unique([gateway, eventId]) // replay is a no-op (SRS FR-5.33)
+  @@index([status, receivedAt])
+  @@map("webhook_events")
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED
+  FAILED
+  MISMATCHED
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  metadata   Json?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@map("audit_logs")
+}
