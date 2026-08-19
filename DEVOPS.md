@@ -704,8 +704,18 @@ container boundary was for.
 
 | Service | What it is | Why here |
 |---|---|---|
-| `promptly-api` | The `docker/Dockerfile` image, health-checked at `/api/v1/health` | The same image §5 would run on Fargate |
-| `promptly-redis` | Managed Redis, `allkeys-lru` | Rate limits, OTP challenges, idempotency records — all short-lived, all reconstructible |
+| `promptly-api` | A native Node service — `npm ci && npx prisma generate && npm run build`, started as `node dist/server.js`, health-checked at `/api/v1/health` | Render caches `node_modules` between deploys and ships nothing over the wire |
+| `promptly-redis` | Managed Key Value, `allkeys-lru` | Rate limits, OTP challenges, idempotency records — all short-lived, all reconstructible |
+
+Both sit in **Ohio**, because Neon's project is in `aws-us-east-2`. Putting the
+API anywhere else would add a cross-country round trip to every query for no
+reason at all.
+
+**Render does not use `docker/Dockerfile`.** The image is still the artifact for
+the AWS build of §5, it is still tested, and it is still the thing that makes
+this a free choice rather than a fork — the environment contract is identical
+either way. It is not used here because it is 699 MB that would be rebuilt and
+pushed on every commit, against a native build that reuses its dependency cache.
 
 **Postgres is not in the blueprint.** It is Neon, it lives outside Render, and
 `DATABASE_URL` is pasted rather than generated. A blueprint that can create the
@@ -727,10 +737,9 @@ variables at the pooler is the single most likely reason a first deploy hangs.
 
 ### 13.3 Migrations are not run by the deploy
 
-The runtime image installs production dependencies only, and `prisma` is a
-devDependency — so `prisma migrate deploy` cannot run inside it, by
-construction rather than by oversight. Migrations run from a checkout that has
-dev dependencies, before the deploy that needs them:
+`prisma` is a devDependency, and the deploy's job is to start the service, not
+to reshape the database under it. Migrations run from a checkout that has dev
+dependencies, before the deploy that needs them:
 
 ```bash
 npx prisma migrate deploy    # reads DIRECT_URL

@@ -1,29 +1,45 @@
 # Render blueprint — the first deployment of the Promptly API.
 #
-# What this describes: the API as a Docker service, and a managed Redis beside
-# it. It deliberately does NOT describe the database. Postgres is Neon, which
-# lives outside Render and outside this file, and DATABASE_URL is pasted in
-# rather than generated — a blueprint that could recreate the production
-# database is a blueprint that could replace it.
+# What this describes: the API as a native Node service, and a managed Key Value
+# (Redis) store beside it. It deliberately does NOT describe the database.
+# Postgres is Neon, which lives outside Render and outside this file, and
+# DATABASE_URL is pasted rather than generated — a blueprint that could recreate
+# the production database is a blueprint that could replace it.
 #
-# Create it with Render → New → Blueprint, pointed at this repository. Every
-# `sync: false` variable is asked for once at that moment and stored by Render;
-# none of them are in this file, because this file is in git.
+# Every `sync: false` variable is asked for once when the blueprint is created
+# and stored by Render; none of them are in this file, because this file is in
+# git.
 #
-# Migrations are not run here. `prisma` is a devDependency and the runtime image
-# has only production dependencies, so `prisma migrate deploy` runs from a
-# checkout with dev dependencies — locally or in CI — before the deploy that
-# needs it. That is the expand-and-contract order in DEVOPS.md §4.3, and it is
-# the order that lets a schema change roll back.
+# ## Why not the Dockerfile
+#
+# `docker/Dockerfile` is still the artifact for the AWS build in DEVOPS.md §5,
+# and it is still tested. Render is not using it, because Render's native Node
+# build caches `node_modules` between deploys and pushes nothing, while the
+# image is 699 MB that would be rebuilt and shipped on every commit. The
+# container boundary is what makes that a free choice rather than a fork: the
+# environment contract below is identical either way.
+#
+# ## Migrations are not run here
+#
+# `prisma` is a devDependency, so `prisma migrate deploy` runs from a checkout
+# with dev dependencies — locally or in CI — BEFORE the deploy that needs it.
+# That is the expand-and-contract order in DEVOPS.md §4.3, and it is the order
+# that lets a schema change roll back.
 
 services:
   - type: web
     name: promptly-api
-    runtime: docker
-    dockerfilePath: ./docker/Dockerfile
-    dockerContext: .
-    plan: starter
-    region: oregon
+    runtime: node
+    plan: free
+
+    # Neon's project lives in aws-us-east-2. Ohio is Render's region in the same
+    # place, so the database round trip stays inside one region instead of
+    # crossing the continent on every query.
+    region: ohio
+
+    buildCommand: npm ci && npx prisma generate && npm run build
+    startCommand: node dist/server.js
+
     healthCheckPath: /api/v1/health
     autoDeploy: true
 
@@ -38,6 +54,9 @@ services:
 
       - key: API_BASE_PATH
         value: /api/v1
+
+      - key: NODE_VERSION
+        value: 20
 
       # ── Neon ────────────────────────────────────────────────────────────────
       # Two different hosts, and getting them the wrong way round is the classic
@@ -59,7 +78,7 @@ services:
           property: connectionString
 
       # ── Tokens ──────────────────────────────────────────────────────────────
-      # An RS256 keypair, generated once and pasted here. The private key never
+      # An RS256 keypair, generated once and pasted once. The private key never
       # belongs in a repository, an image, or a chat window.
       #   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt.key
       #   openssl rsa -in jwt.key -pubout -out jwt.pub
@@ -96,8 +115,8 @@ services:
 
   - type: keyvalue
     name: promptly-redis
-    plan: starter
-    region: oregon
+    plan: free
+    region: ohio
     # Redis holds rate-limit counters, OTP challenges and idempotency records —
     # all of them short-lived and all of them reconstructible. Evicting the
     # oldest key under memory pressure loses a rate-limit window, not a payment.
