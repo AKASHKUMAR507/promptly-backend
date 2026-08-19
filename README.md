@@ -85,3 +85,4 @@ Everything else in `payments-web` stays as it is.
 
 📄 **Design complete. No code written yet.** These eight documents are the
 specification; [PROJECT_STARTUP.md](./PROJECT_STARTUP.md) is the build order.
+
